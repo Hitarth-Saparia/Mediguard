@@ -203,27 +203,47 @@ source .venv/bin/activate   # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 ```
 
+### Quick Start (One Command)
+
+To run both backend and frontend simultaneously with a single command:
+
+```bash
+chmod +x run.sh
+./run.sh
+```
+
+This will:
+1. Auto-detect your virtual environment (`backend/.venv`) or Python installation.
+2. Free up ports `5001` and `5500` if busy.
+3. Start the Flask Backend on `http://localhost:5001/api`.
+4. Start the Frontend web server on `http://localhost:5500`.
+5. Automatically open the frontend in your default browser.
+6. Gracefully shut down both servers when you press `Ctrl+C`.
+
+---
+
+### Manual Setup & Execution
+
 ### 4. Initialise the database tables
 
 ```bash
+cd backend
 python init_db.py
 ```
 
 ### 5. Start the backend
 
 ```bash
-# Development
+# Development (Port 5001)
 python app.py
 
 # Production (no debug mode)
 python run_backend_no_debug.py
 ```
 
-The API server starts at **http://localhost:5000** by default.
-
 ### 6. Open the frontend
 
-Open `frontend/index.html` directly in a browser, or serve it from Flask by placing it in the correct static path. All API calls are prefixed with `/api/` and target `localhost:5000`.
+Open `frontend/index.html` directly in a browser or serve via `python3 -m http.server 5500` from the `frontend/` directory. All API calls target `http://localhost:5001/api`.
 
 ---
 
