@@ -2,6 +2,16 @@
    features.js  –  MediGuard AI: Teleconsultation + Live Pharmacy Inventory
    Append the contents of this file to the end of your existing script.js
    ═══════════════════════════════════════════════════════════════════════ */
+function escapeHtml(str) {
+  if (str === null || str === undefined) return '';
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+const esc = (typeof window !== 'undefined' && window.esc) ? window.esc : escapeHtml;
 const API = "http://127.0.0.1:5001";
 
 /* ══════════════════════════════════════════════════════════════════════

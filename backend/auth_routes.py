@@ -16,6 +16,7 @@ HOW TO WIRE IN:
 import random, string, datetime, hashlib, os, requests
 from flask import request, jsonify
 from config import get_db
+from auth_utils import create_jwt_token, rate_limit
 
 # ── In-memory OTP store  { phone_e164: {otp, expires_at, attempts} }
 # For production use Redis or a DB table instead.
@@ -129,13 +130,9 @@ def _get_or_create_user_by_google(db, gid: str, email: str, name: str, picture: 
         user = {"id": uid, "name": name, "email": email, "role": "patient"}
     return user
 
-# ─────────────────────────────────────────────────────────────────
-#  ROUTE REGISTRATION
-# ─────────────────────────────────────────────────────────────────
+# from auth_utils import create_jwt_token, rate_limit
 
 def register_auth_routes(app):
-
-    # ── Ensure users table has the extra columns ──────────────────
     try:
         _ensure_auth_tables()
     except Exception as e:
@@ -143,6 +140,7 @@ def register_auth_routes(app):
 
     # ── 1. Send OTP ───────────────────────────────────────────────
     @app.route("/api/auth/send-otp", methods=["POST"])
+    @rate_limit(max_requests=3, window_seconds=60)
     def send_otp():
         body         = request.json or {}
         phone        = body.get("phone", "").strip()
@@ -161,17 +159,16 @@ def register_auth_routes(app):
             "attempts":   0,
         }
 
-        if not _send_otp_sms(e164, otp):
-            return jsonify({"error": "Failed to send OTP. Try again."}), 500
+        # Send SMS via MSG91 if configured
+        _send_otp_sms(e164, otp)
 
         return jsonify({
-            "message": f"OTP sent to {e164}. Valid for {OTP_EXPIRE_MINS} minutes.",
-            # Remove next line in production!
-            "dev_otp": otp
+            "message": f"OTP sent to {e164}. Valid for {OTP_EXPIRE_MINS} minutes."
         })
 
     # ── 2. Verify OTP & log in ────────────────────────────────────
     @app.route("/api/auth/verify-otp", methods=["POST"])
+    @rate_limit(max_requests=5, window_seconds=60)
     def verify_otp():
         body         = request.json or {}
         phone        = body.get("phone", "").strip()
@@ -208,16 +205,18 @@ def register_auth_routes(app):
             db   = get_db()
             user = _get_or_create_user_by_phone(db, e164)
             db.close()
+            token = create_jwt_token(user["id"], user.get("role", "patient"), user.get("email", ""))
             return jsonify({
                 "message": "Login successful",
-                "token":   "mg_token_" + str(user["id"]),
+                "token":   token,
                 "user":    user
             })
         except Exception as e:
-            return jsonify({"error": str(e)}), 500
+            return jsonify({"error": "Authentication processing failed"}), 500
 
     # ── 3. Google OAuth (verify ID-token on server) ───────────────
     @app.route("/api/auth/google-login", methods=["POST"])
+    @rate_limit(max_requests=10, window_seconds=60)
     def google_login():
         body       = request.json or {}
         credential = body.get("credential", "")   # Google JWT id_token
@@ -227,24 +226,7 @@ def register_auth_routes(app):
 
         info = None
 
-        # ── Strategy 1: Fast JWT decode (no network call needed) ──
-        # The Google ID token is a signed JWT. We decode the payload
-        # without verifying the signature here (Google's tokeninfo will
-        # do the real verification). This lets us give a fast response
-        # while the network call runs.
-        try:
-            import base64, json as _json
-            parts = credential.split(".")
-            if len(parts) == 3:
-                # Pad the base64 payload and decode
-                payload_b64 = parts[1] + "=" * (-len(parts[1]) % 4)
-                payload_bytes = base64.urlsafe_b64decode(payload_b64)
-                info = _json.loads(payload_bytes)
-        except Exception:
-            info = None
-
-        # ── Strategy 2: Verify with Google's tokeninfo endpoint ───
-        # Always verify with Google so we know the token is genuine.
+        # Always verify with Google tokeninfo endpoint
         try:
             resp = requests.get(
                 "https://oauth2.googleapis.com/tokeninfo",
@@ -253,35 +235,21 @@ def register_auth_routes(app):
             )
             verified = resp.json()
             if "error_description" not in verified and "error" not in verified:
-                info = verified   # authoritative payload
-            elif info is None:
-                # Token is invalid and we have no fallback payload
-                err_msg = verified.get("error_description") or verified.get("error", "Invalid token")
-                return jsonify({"error": "Invalid Google token: " + err_msg}), 401
-            # If Google returned an error but we have a decoded payload,
-            # the token might be expired — still reject it.
-            elif "error_description" in verified or "error" in verified:
-                err_msg = verified.get("error_description") or verified.get("error", "Token verification failed")
-                return jsonify({"error": "Google token rejected: " + err_msg}), 401
+                info = verified
+            else:
+                return jsonify({"error": "Invalid or expired Google token"}), 401
         except requests.exceptions.Timeout:
-            # Google servers timed out – fall back to decoded payload if available
-            if info is None:
-                return jsonify({"error": "Could not reach Google servers (timeout). Please retry."}), 502
-            print("[google_login] tokeninfo timeout, using decoded payload (unverified)")
-        except Exception as exc:
-            if info is None:
-                return jsonify({"error": "Could not reach Google servers"}), 502
-            print(f"[google_login] tokeninfo error: {exc}, using decoded payload (unverified)")
+            return jsonify({"error": "Could not reach Google authentication servers (timeout). Please retry."}), 502
+        except Exception:
+            return jsonify({"error": "Google token verification service unavailable"}), 502
 
-        # ── Audience check (optional but recommended) ─────────────
+        # Audience check
         if GOOGLE_CLIENT_ID:
             aud = info.get("aud", "")
-            # aud may be a single string or a comma-separated list
             aud_list = [a.strip() for a in aud.split(",")] if isinstance(aud, str) else [aud]
             if GOOGLE_CLIENT_ID not in aud_list:
-                return jsonify({"error": "Token audience mismatch — wrong Google Client ID"}), 401
+                return jsonify({"error": "Token audience mismatch"}), 401
 
-        # ── Extract user fields ────────────────────────────────────
         gid     = info.get("sub", "")
         email   = info.get("email", "")
         name    = info.get("name") or (email.split("@")[0] if email else "Google User")
@@ -297,16 +265,16 @@ def register_auth_routes(app):
             _ensure_auth_tables()
             db   = get_db()
             user = _get_or_create_user_by_google(db, gid, email, name, picture)
-            # Persist avatar URL
             c = db.cursor()
             c.execute("UPDATE users SET avatar=%s WHERE id=%s", (picture, user["id"]))
             db.commit()
             db.close()
             user["avatar"] = picture
+            token = create_jwt_token(user["id"], user.get("role", "patient"), user.get("email", ""))
             return jsonify({
                 "message": "Google login successful",
-                "token":   "mg_token_" + str(user["id"]),
+                "token":   token,
                 "user":    user
             })
-        except Exception as e:
-            return jsonify({"error": str(e)}), 500
+        except Exception:
+            return jsonify({"error": "Failed to log in with Google"}), 500

@@ -9,7 +9,7 @@ from io import BytesIO
 import requests
 from flask import jsonify, request, send_file
 
-from auth_utils import require_roles
+from auth_utils import require_roles, rate_limit
 from services.ai_service import analyze_diagnostics, generate_wellness_plan, get_health_recommendation
 
 DISCLAIMER = (
@@ -33,13 +33,26 @@ def _xor_stream(data_bytes):
     output = bytearray()
     counter = 0
     while len(output) < len(data_bytes):
-        block = hashlib.sha256(key + counter.to_bytes(4, "big")).digest()
-        for b in block:
-            if len(output) >= len(data_bytes):
-                break
-            output.append(b)
+        chunk = hashlib.sha256(key + counter.to_bytes(4, "big")).digest()
+        output.extend(chunk)
         counter += 1
-    return bytes(a ^ b for a, b in zip(data_bytes, output))
+    return bytes([b ^ k for b, k in zip(data_bytes, output[: len(data_bytes)])])
+
+
+def _encrypt_bytes(data_bytes):
+    if not data_bytes:
+        return ""
+    return base64.b64encode(_xor_stream(data_bytes)).decode("utf-8")
+
+
+def _decrypt_bytes(b64_str):
+    if not b64_str:
+        return b""
+    try:
+        data_bytes = base64.b64decode(b64_str.encode("utf-8"))
+        return _xor_stream(data_bytes)
+    except Exception:
+        return b""
 
 
 def _encrypt_value(value):
@@ -144,7 +157,17 @@ def _clean_text(value):
             value = json.dumps(value, ensure_ascii=True)
         except Exception:
             value = str(value)
-    return str(value).strip()
+    text = str(value).strip()[:4000]
+    injection_patterns = [
+        r"(?i)\bignore\s+(all\s+)?previous\s+instructions\b",
+        r"(?i)\bsystem\s*:\s*",
+        r"(?i)\byou\s+are\s+now\b",
+        r"(?i)\bdisregard\s+all\b",
+        r"(?i)\boutput\s+the\s+prompt\b"
+    ]
+    for pattern in injection_patterns:
+        text = re.sub(pattern, "[filtered]", text)
+    return text
 
 
 def _extract_lab_file_text(file_storage):
@@ -1017,6 +1040,7 @@ def register_ai_clinical_routes(app):
 
     @app.route("/api/ai-clinical-intelligence/diagnostic-analysis", methods=["POST"])
     @require_roles("doctor", "admin")
+    @rate_limit(max_requests=10, window_seconds=60)
     def diagnostic_analysis():
         payload = request.form.to_dict() if request.form else (request.json or {})
         patient_history = payload.get("patient_history") or {}
@@ -1100,6 +1124,7 @@ def register_ai_clinical_routes(app):
 
     @app.route("/api/ai-clinical-intelligence/wellness-plan", methods=["POST"])
     @require_roles("doctor", "admin")
+    @rate_limit(max_requests=10, window_seconds=60)
     def wellness_plan():
         data = request.json or {}
         patient_id = data.get("patient_id")
@@ -1196,6 +1221,7 @@ def register_ai_clinical_routes(app):
 
     @app.route("/api/ai-clinical-intelligence/recommendations", methods=["POST"])
     @require_roles("doctor", "admin")
+    @rate_limit(max_requests=10, window_seconds=60)
     def recommendations():
         data = request.json or {}
         query = _anonymize_text(data.get("query"))

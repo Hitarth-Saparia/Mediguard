@@ -1,6 +1,10 @@
 from ayurveda import register_ayurveda_routes
 from emergency_quick_access import register_emergency_quick_access_routes
-from auth_utils import get_current_user, get_token_user, require_roles
+from auth_utils import (
+    get_current_user, get_token_user, require_roles,
+    hash_password, verify_and_upgrade_password, validate_password_strength,
+    create_jwt_token, verify_jwt_token, revoke_token, rate_limit
+)
 from flask import Flask, request, jsonify, make_response, send_file
 from flask_cors import CORS
 from config import get_db
@@ -20,9 +24,73 @@ from pharmacy_routes import register_pharmacy_routes
 from ai_safety_guard import register_ai_safety_guard_routes
 
 app = Flask(__name__)
-CORS(app)
-# Application start time (used for mocked uptime)
-APP_START = datetime.datetime.utcnow()
+
+# Security: Request payload size limit (16MB)
+app.config["MAX_CONTENT_LENGTH"] = 16 * 1024 * 1024
+
+# Security: CORS restricted to trusted local frontend origins & configurable env origins
+_cors_origins_env = os.getenv("CORS_ALLOWED_ORIGINS", "")
+_allowed_origins = [
+    "http://localhost:5500", "http://127.0.0.1:5500",
+    "http://localhost:5001", "http://127.0.0.1:5001"
+]
+if _cors_origins_env:
+    _allowed_origins.extend([o.strip() for o in _cors_origins_env.split(",") if o.strip()])
+
+CORS(app, origins=_allowed_origins, supports_credentials=True)
+
+# Security: HTTP Security Headers
+@app.after_request
+def apply_security_headers(response):
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "SAMEORIGIN"
+    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    response.headers["Permissions-Policy"] = "geolocation=(self), camera=(self), microphone=(self)"
+    # CSP permitting CDNs used by MediGuard (Lucide, Leaflet, Google Auth, Chart.js)
+    csp = (
+        "default-src 'self' 'unsafe-inline' 'unsafe-eval' https: http:; "
+        "img-src 'self' data: https: http: blob:; "
+        "style-src 'self' 'unsafe-inline' https: fonts.googleapis.com; "
+        "font-src 'self' https: fonts.gstatic.com; "
+        "frame-src 'self' https://accounts.google.com https://*.zoom.us; "
+        "connect-src 'self' http://localhost:5001 http://127.0.0.1:5001 http://localhost:5500 http://127.0.0.1:5500 https://accounts.google.com https://*.googleapis.com https://unpkg.com https://cdnjs.cloudflare.com;"
+    )
+    response.headers["Content-Security-Policy"] = csp
+    return response
+
+# Security: Safe standardized error handlers (prevent internal tracebacks & SQL query leakage)
+@app.errorhandler(400)
+def handle_400(e):
+    return jsonify({"error": "Bad request", "message": str(e.description if hasattr(e, 'description') else "Invalid request data")}), 400
+
+@app.errorhandler(401)
+def handle_401(e):
+    return jsonify({"error": "Unauthorized", "message": "Authentication required"}), 401
+
+@app.errorhandler(403)
+def handle_403(e):
+    return jsonify({"error": "Forbidden", "message": "Access denied"}), 403
+
+@app.errorhandler(404)
+def handle_404(e):
+    return jsonify({"error": "Not found", "message": "The requested resource was not found"}), 404
+
+@app.errorhandler(413)
+def handle_413(e):
+    return jsonify({"error": "Payload too large", "message": "Request body exceeds maximum allowed size"}), 413
+
+@app.errorhandler(429)
+def handle_429(e):
+    return jsonify({"error": "Too many requests", "message": "Rate limit exceeded. Please try again later."}), 429
+
+@app.errorhandler(500)
+def handle_500(e):
+    # Log internal server error server-side without exposing details to client
+    logging.error(f"Internal server error: {e}")
+    return jsonify({"error": "Internal server error", "message": "An unexpected error occurred. Please try again later."}), 500
+
+# Application start time
+APP_START = datetime.datetime.now(datetime.timezone.utc)
 
 # Register the external feature routes (teleconsultation and pharmacy)
 register_teleconsult_routes(app)
@@ -33,6 +101,7 @@ register_ai_safety_guard_routes(app)
 register_ai_clinical_routes(app)
 register_auth_routes(app)
 register_doctor_portal(app)
+
 
 
 
@@ -66,11 +135,7 @@ def admin_summary():
 # HELPERS
 # ════════════════════════════════════════
 
-def hash_password(p):
-    return hashlib.sha256(p.encode()).hexdigest()
-
-# get_token_user is imported from auth_utils at the top of this file.
-# A duplicate local definition was removed to avoid shadowing the import.
+# Password and token utilities are imported from auth_utils at top of file
 
 
 def parse_appointment_datetime(preferred_date, time_slot):
@@ -638,24 +703,41 @@ def ensure_tables(db):
 # ════════════════════════════════════════
 
 @app.route("/api/auth/register", methods=["POST"])
+@rate_limit(max_requests=5, window_seconds=60)
 def register():
-    data = request.json
-    name     = data.get("name")
-    email    = data.get("email")
-    password = hash_password(data.get("password", ""))
-    role     = data.get("role", "doctor")
+    data = request.get_json(silent=True) or {}
+    name     = str(data.get("name") or "").strip()
+    email    = str(data.get("email") or "").strip().lower()
+    raw_pass = str(data.get("password") or "")
+    role     = str(data.get("role") or "patient").strip().lower()
+
+    if not name or not email or not raw_pass:
+        return jsonify({"error": "Name, email, and password are required"}), 400
+
+    # Role validation — self-registering as admin is strictly prohibited
+    allowed_public_roles = {"patient", "doctor", "pharmacist", "nurse"}
+    if role not in allowed_public_roles:
+        return jsonify({"error": f"Invalid role. Public registration permitted for: {', '.join(sorted(allowed_public_roles))}"}), 403
+
+    valid_pass, pass_msg = validate_password_strength(raw_pass)
+    if not valid_pass:
+        return jsonify({"error": pass_msg}), 400
+
+    hashed_pw = hash_password(raw_pass)
+
     try:
         db = get_db()
         ensure_tables(db)
         cursor = db.cursor()
         cursor.execute(
             "INSERT INTO users (name,email,password,role) VALUES (%s,%s,%s,%s)",
-            (name, email, password, role)
+            (name, email, hashed_pw, role)
         )
         db.commit()
         uid  = cursor.lastrowid
         user = {"id": uid, "name": name, "email": email, "role": role}
         audit(db, uid, "REGISTER", "users", uid, f"New user: {email}")
+
         if role == 'pharmacist':
             try:
                 cursor.execute(
@@ -664,112 +746,146 @@ def register():
                 )
                 db.commit()
             except Exception as e:
-                print(f"Auto-create pharmacy failed for pharmacist {uid}: {e}")
-        return jsonify({"message": "Registered successfully",
-                        "token": "mg_token_" + str(uid),
-                        "user": user}), 201
+                logging.warning(f"Auto-create pharmacy failed for pharmacist {uid}: {e}")
+
+        token = create_jwt_token(uid, role, email)
+        return jsonify({
+            "message": "Registered successfully",
+            "token": token,
+            "user": user
+        }), 201
     except Exception as e:
-        return jsonify({"error": str(e)}), 400
+        if "Duplicate entry" in str(e):
+            return jsonify({"error": "An account with this email already exists"}), 409
+        return jsonify({"error": "Registration failed. Please check your details."}), 400
     finally:
         db.close()
 
 
 @app.route("/api/auth/login", methods=["POST"])
+@rate_limit(max_requests=5, window_seconds=60)
 def login():
-    data     = request.json
-    email    = data.get("email")
-    password = hash_password(data.get("password", ""))
+    data     = request.get_json(silent=True) or {}
+    email    = str(data.get("email") or "").strip().lower()
+    raw_pass = str(data.get("password") or "")
+
+    if not email or not raw_pass:
+        return jsonify({"error": "Invalid email or password"}), 401
+
     try:
         db = get_db()
         ensure_tables(db)
         cursor = db.cursor(dictionary=True)
         cursor.execute(
-            "SELECT * FROM users WHERE email=%s AND password=%s", (email, password)
+            "SELECT id, name, email, password, role FROM users WHERE email=%s", (email,)
         )
         user = cursor.fetchone()
-        if user:
-            user.pop("password")
-            audit(db, user["id"], "LOGIN", "users", user["id"], f"Login: {email}")
-            return jsonify({"message": "Login successful",
-                            "token": "mg_token_" + str(user["id"]),
-                            "user": user})
-        return jsonify({"error": "Invalid email or password"}), 401
+
+        if not user or not verify_and_upgrade_password(raw_pass, user.get("password", ""), user["id"], db):
+            return jsonify({"error": "Invalid email or password"}), 401
+
+        user.pop("password", None)
+        audit(db, user["id"], "LOGIN", "users", user["id"], f"Login: {email}")
+        token = create_jwt_token(user["id"], user["role"], user["email"])
+        return jsonify({
+            "message": "Login successful",
+            "token": token,
+            "user": user
+        })
     finally:
         db.close()
 
 
+@app.route("/api/auth/logout", methods=["POST"])
+def logout():
+    """Invalidate current JWT on server."""
+    token = request.headers.get("Authorization", "").strip()
+    if token:
+        revoke_token(token)
+    return jsonify({"message": "Logged out successfully"}), 200
+
+
 @app.route("/api/auth/me", methods=["GET"])
 def me():
-    token = request.headers.get("Authorization", "").replace("Bearer ", "").strip()
-    if token.startswith("mg_token_"):
-        try:
-            uid    = int(token.replace("mg_token_", ""))
-            db     = get_db()
-            cursor = db.cursor(dictionary=True)
-            cursor.execute("SELECT id,name,email,role FROM users WHERE id=%s", (uid,))
-            user = cursor.fetchone()
-            db.close()
-            if user:
-                return jsonify({"user": user})
-        except Exception as e:
-            print(e)
+    user = get_current_user(request)
+    if user:
+        user.pop("password", None)
+        return jsonify({"user": user}), 200
     return jsonify({"error": "Unauthorized"}), 401
 
 
 @app.route("/api/auth/change-password", methods=["POST"])
+@require_roles()
+@rate_limit(max_requests=5, window_seconds=60)
 def change_password():
-    data         = request.json
-    email        = data.get("email")
-    old_password = data.get("old_password")
-    new_password = data.get("new_password")
-    if not email or not old_password or not new_password:
-        return jsonify({"error": "All fields required"}), 400
-    hashed_old = hash_password(old_password)
-    hashed_new = hash_password(new_password)
+    data         = request.get_json(silent=True) or {}
+    current_user = request.current_user
+    old_password = str(data.get("old_password") or "")
+    new_password = str(data.get("new_password") or "")
+
+    if not old_password or not new_password:
+        return jsonify({"error": "Current and new passwords are required"}), 400
+
+    valid_pass, pass_msg = validate_password_strength(new_password)
+    if not valid_pass:
+        return jsonify({"error": pass_msg}), 400
+
     try:
         db = get_db()
         cursor = db.cursor(dictionary=True)
-        cursor.execute(
-            "SELECT * FROM users WHERE email=%s AND password=%s", (email, hashed_old)
-        )
-        user = cursor.fetchone()
-        if not user:
+        cursor.execute("SELECT password FROM users WHERE id=%s", (current_user["id"],))
+        row = cursor.fetchone()
+
+        if not row or not verify_and_upgrade_password(old_password, row.get("password", ""), current_user["id"], db):
             return jsonify({"error": "Current password is incorrect"}), 401
+
+        hashed_new = hash_password(new_password)
         cursor2 = db.cursor()
-        cursor2.execute(
-            "UPDATE users SET password=%s WHERE email=%s", (hashed_new, email)
-        )
+        cursor2.execute("UPDATE users SET password=%s WHERE id=%s", (hashed_new, current_user["id"]))
         db.commit()
-        audit(db, user["id"], "CHANGE_PASSWORD", "users", user["id"], email)
-        return jsonify({"message": "Password changed successfully"})
-    except Exception as e:
-        return jsonify({"error": str(e)}), 400
+        audit(db, current_user["id"], "CHANGE_PASSWORD", "users", current_user["id"], current_user.get("email"))
+        return jsonify({"message": "Password changed successfully"}), 200
     finally:
         db.close()
 
 
 @app.route("/api/auth/update-profile", methods=["POST"])
+@require_roles()
 def update_profile():
-    data    = request.json
-    user_id = data.get("id")
-    name    = data.get("name")
-    role    = data.get("role")
-    if not user_id or not name:
-        return jsonify({"error": "Name and ID required"}), 400
+    data         = request.get_json(silent=True) or {}
+    current_user = request.current_user
+    target_id    = data.get("id") or current_user["id"]
+    name         = str(data.get("name") or "").strip()
+    requested_role = data.get("role")
+
+    # Non-admins can only update their own profile
+    if current_user["role"] != "admin" and int(target_id) != int(current_user["id"]):
+        return jsonify({"error": "Forbidden: you can only update your own profile"}), 403
+
+    if not name:
+        return jsonify({"error": "Name is required"}), 400
+
+    # Non-admins cannot alter their role
+    final_role = current_user["role"]
+    if current_user["role"] == "admin" and requested_role:
+        final_role = requested_role
+
     try:
         db = get_db()
         cursor = db.cursor()
         cursor.execute(
-            "UPDATE users SET name=%s, role=%s WHERE id=%s", (name, role, user_id)
+            "UPDATE users SET name=%s, role=%s WHERE id=%s",
+            (name, final_role, target_id)
         )
         db.commit()
-        audit(db, user_id, "UPDATE_PROFILE", "users", user_id, f"name={name}, role={role}")
-        return jsonify({"message": "Profile updated successfully",
-                        "user": {"id": user_id, "name": name, "role": role}})
-    except Exception as e:
-        return jsonify({"error": str(e)}), 400
+        audit(db, current_user["id"], "UPDATE_PROFILE", "users", target_id, f"name={name}, role={final_role}")
+        return jsonify({
+            "message": "Profile updated successfully",
+            "user": {"id": target_id, "name": name, "role": final_role}
+        }), 200
     finally:
-        db.close()
+        if 'db' in locals() and db:
+            db.close()
 
 
 # ════════════════════════════════════════
@@ -1000,7 +1116,9 @@ def analytics():
 # ════════════════════════════════════════
 
 @app.route("/api/patients", methods=["GET"])
+@require_roles("admin", "doctor", "nurse", "pharmacist", "patient")
 def get_patients():
+    current_user = request.current_user
     search = request.args.get("search", "")
     filter_recent = request.args.get("recent", "false").lower() == "true"
     try:
@@ -1009,6 +1127,11 @@ def get_patients():
 
         query = "SELECT * FROM patients WHERE 1=1"
         params = []
+
+        # Patients can only list their own matching profile
+        if current_user["role"] == "patient":
+            query += " AND (phone=%s OR name=%s)"
+            params.extend([current_user.get("phone", ""), current_user.get("name", "")])
 
         if search:
             query += " AND (name LIKE %s OR phone LIKE %s OR village LIKE %s)"
@@ -1026,7 +1149,10 @@ def get_patients():
 
 
 @app.route("/api/patients/export", methods=["GET"])
+@require_roles("admin", "doctor")
+@rate_limit(max_requests=5, window_seconds=60)
 def export_patients():
+    current_user = request.current_user
     try:
         db = get_db()
         cursor = db.cursor(dictionary=True)
@@ -1047,6 +1173,7 @@ def export_patients():
                 f"\"{(p['known_allergies'] or '').replace(chr(34), chr(39))}\","
                 f"\"{str(p['created_at'])[:10]}\""
             )
+        audit(db, current_user["id"], "EXPORT_PATIENTS", "patients", None, f"Exported {len(patients)} records")
         response = make_response("\n".join(lines))
         response.headers["Content-Disposition"] = "attachment; filename=patients_export.csv"
         response.headers["Content-Type"] = "text/csv"
@@ -1057,6 +1184,7 @@ def export_patients():
 
 # FEATURE 7 — Patient stats (gender / blood / age breakdown)
 @app.route("/api/patients/stats", methods=["GET"])
+@require_roles("admin", "doctor", "nurse")
 def patient_stats():
     try:
         db = get_db()
@@ -1101,7 +1229,9 @@ def patient_stats():
 
 
 @app.route("/api/patients/<int:pid>", methods=["GET"])
+@require_roles("admin", "doctor", "nurse", "pharmacist", "patient")
 def get_patient(pid):
+    current_user = request.current_user
     try:
         db = get_db()
         cursor = db.cursor(dictionary=True)
@@ -1109,14 +1239,23 @@ def get_patient(pid):
         p = cursor.fetchone()
         if not p:
             return jsonify({"error": "Patient not found"}), 404
-        # FEATURE 8 — return real safety_status from DB column
+
+        # IDOR protection: if user is patient, verify they own this record
+        if current_user["role"] == "patient":
+            is_owner = (
+                (p.get("phone") and current_user.get("phone") and p["phone"] == current_user["phone"]) or
+                (p.get("name") and current_user.get("name") and p["name"].strip().lower() == current_user["name"].strip().lower())
+            )
+            if not is_owner:
+                return jsonify({"error": "Forbidden: you cannot view another patient's medical records"}), 403
+
+        # Return real safety_status from DB column
         cursor.execute(
             "SELECT pr.* FROM prescriptions pr "
             "WHERE pr.patient_id=%s ORDER BY pr.created_at DESC",
             (pid,)
         )
         prescriptions = cursor.fetchall()
-        # Ensure safety_status has a value
         for rx in prescriptions:
             if not rx.get("safety_status"):
                 rx["safety_status"] = "SAFE"
@@ -1136,8 +1275,28 @@ def get_patient(pid):
 
 
 @app.route("/api/patients", methods=["POST"])
+@require_roles("admin", "doctor", "nurse", "patient")
 def add_patient():
-    data = request.json
+    current_user = request.current_user
+    data = request.get_json(silent=True) or {}
+    name = str(data.get("name") or "").strip()
+    if not name or len(name) > 200:
+        return jsonify({"error": "Valid patient name is required (max 200 chars)"}), 400
+
+    try:
+        age = int(data.get("age")) if data.get("age") is not None else None
+        if age is not None and (age < 0 or age > 130):
+            return jsonify({"error": "Invalid age value"}), 400
+    except (ValueError, TypeError):
+        return jsonify({"error": "Age must be an integer"}), 400
+
+    gender = str(data.get("gender") or "Male")[:20]
+    blood_group = str(data.get("blood_group") or "")[:10]
+    phone = str(data.get("phone") or "")[:30]
+    village = str(data.get("village") or "")[:100]
+    current_medications = str(data.get("current_medications") or "")[:1000]
+    known_allergies = str(data.get("known_allergies") or "")[:1000]
+
     try:
         db = get_db()
         cursor = db.cursor()
@@ -1146,62 +1305,22 @@ def add_patient():
             (name,age,gender,blood_group,phone,village,current_medications,known_allergies)
             VALUES (%s,%s,%s,%s,%s,%s,%s,%s)
         """, (
-            data.get("name"), data.get("age"), data.get("gender"),
-            data.get("blood_group"), data.get("phone"), data.get("village"),
-            data.get("current_medications", ""), data.get("known_allergies", "")
+            name, age, gender, blood_group, phone, village,
+            current_medications, known_allergies
         ))
         db.commit()
-        uid = get_token_user(request)
-        audit(db, uid, "ADD_PATIENT", "patients", cursor.lastrowid,
-              f"Patient: {data.get('name')}")
-        return jsonify({"message": "Patient added", "id": cursor.lastrowid}), 201
+        new_id = cursor.lastrowid
+        audit(db, current_user["id"], "ADD_PATIENT", "patients", new_id, f"Patient: {name}")
+        return jsonify({"message": "Patient added", "id": new_id}), 201
     finally:
         db.close()
 
 
 @app.route("/api/patients/<int:pid>", methods=["PUT"])
+@require_roles("admin", "doctor", "nurse", "patient")
 def update_patient(pid):
-    data = request.json
-    try:
-        db = get_db()
-        cursor = db.cursor()
-        cursor.execute("""
-            UPDATE patients SET
-                name=%s, age=%s, gender=%s, blood_group=%s,
-                phone=%s, village=%s, current_medications=%s, known_allergies=%s
-            WHERE id=%s
-        """, (
-            data.get("name"), data.get("age"), data.get("gender"),
-            data.get("blood_group"), data.get("phone"), data.get("village"),
-            data.get("current_medications", ""), data.get("known_allergies", ""), pid
-        ))
-        db.commit()
-        uid = get_token_user(request)
-        audit(db, uid, "UPDATE_PATIENT", "patients", pid, data.get("name"))
-        return jsonify({"message": "Patient updated successfully"})
-    except Exception as e:
-        return jsonify({"error": str(e)}), 400
-    finally:
-        db.close()
-
-
-@app.route("/api/patients/<int:pid>", methods=["DELETE"])
-def delete_patient(pid):
-    try:
-        db = get_db()
-        cursor = db.cursor()
-        cursor.execute("DELETE FROM patients WHERE id=%s", (pid,))
-        db.commit()
-        uid = get_token_user(request)
-        audit(db, uid, "DELETE_PATIENT", "patients", pid)
-        return jsonify({"message": "Patient deleted"})
-    finally:
-        db.close()
-
-
-# FEATURE 9 — Patient full medical report HTML
-@app.route("/api/patients/<int:pid>/report", methods=["GET"])
-def patient_report(pid):
+    current_user = request.current_user
+    data = request.get_json(silent=True) or {}
     try:
         db = get_db()
         cursor = db.cursor(dictionary=True)
@@ -1209,6 +1328,78 @@ def patient_report(pid):
         p = cursor.fetchone()
         if not p:
             return jsonify({"error": "Patient not found"}), 404
+
+        # IDOR check: if patient role, verify ownership
+        if current_user["role"] == "patient":
+            is_owner = (
+                (p.get("phone") and current_user.get("phone") and p["phone"] == current_user["phone"]) or
+                (p.get("name") and current_user.get("name") and p["name"].strip().lower() == current_user["name"].strip().lower())
+            )
+            if not is_owner:
+                return jsonify({"error": "Forbidden: you can only update your own patient record"}), 403
+
+        name = str(data.get("name") or p["name"])[:200]
+        age = int(data.get("age")) if data.get("age") is not None else p.get("age")
+        gender = str(data.get("gender") or p.get("gender") or "Male")[:20]
+        blood_group = str(data.get("blood_group") or p.get("blood_group") or "")[:10]
+        phone = str(data.get("phone") or p.get("phone") or "")[:30]
+        village = str(data.get("village") or p.get("village") or "")[:100]
+        current_medications = str(data.get("current_medications") or p.get("current_medications") or "")[:1000]
+        known_allergies = str(data.get("known_allergies") or p.get("known_allergies") or "")[:1000]
+
+        cursor2 = db.cursor()
+        cursor2.execute("""
+            UPDATE patients SET
+                name=%s, age=%s, gender=%s, blood_group=%s,
+                phone=%s, village=%s, current_medications=%s, known_allergies=%s
+            WHERE id=%s
+        """, (
+            name, age, gender, blood_group, phone, village,
+            current_medications, known_allergies, pid
+        ))
+        db.commit()
+        audit(db, current_user["id"], "UPDATE_PATIENT", "patients", pid, name)
+        return jsonify({"message": "Patient updated successfully"}), 200
+    finally:
+        db.close()
+
+
+@app.route("/api/patients/<int:pid>", methods=["DELETE"])
+@require_roles("admin")
+def delete_patient(pid):
+    current_user = request.current_user
+    try:
+        db = get_db()
+        cursor = db.cursor()
+        cursor.execute("DELETE FROM patients WHERE id=%s", (pid,))
+        db.commit()
+        audit(db, current_user["id"], "DELETE_PATIENT", "patients", pid)
+        return jsonify({"message": "Patient deleted"}), 200
+    finally:
+        db.close()
+
+
+# FEATURE 9 — Patient full medical report HTML
+@app.route("/api/patients/<int:pid>/report", methods=["GET"])
+@require_roles("admin", "doctor", "nurse", "patient")
+def patient_report(pid):
+    current_user = request.current_user
+    try:
+        db = get_db()
+        cursor = db.cursor(dictionary=True)
+        cursor.execute("SELECT * FROM patients WHERE id=%s", (pid,))
+        p = cursor.fetchone()
+        if not p:
+            return jsonify({"error": "Patient not found"}), 404
+
+        # IDOR check: if patient role, verify ownership
+        if current_user["role"] == "patient":
+            is_owner = (
+                (p.get("phone") and current_user.get("phone") and p["phone"] == current_user["phone"]) or
+                (p.get("name") and current_user.get("name") and p["name"].strip().lower() == current_user["name"].strip().lower())
+            )
+            if not is_owner:
+                return jsonify({"error": "Forbidden: you can only view your own report"}), 403
 
         cursor.execute(
             "SELECT pr.* FROM prescriptions pr "
@@ -1377,17 +1568,26 @@ def portal_patient(query):
 # ════════════════════════════════════════
 
 @app.route("/api/prescriptions", methods=["GET"])
+@require_roles("admin", "doctor", "pharmacist", "nurse", "patient")
 def get_prescriptions():
+    current_user = request.current_user
     try:
         db = get_db()
         cursor = db.cursor(dictionary=True)
-        cursor.execute("""
-            SELECT pr.*, p.name as patient_name FROM prescriptions pr
-            LEFT JOIN patients p ON pr.patient_id=p.id
-            ORDER BY pr.created_at DESC LIMIT 200
-        """)
+        if current_user["role"] == "patient":
+            cursor.execute("""
+                SELECT pr.*, p.name as patient_name FROM prescriptions pr
+                LEFT JOIN patients p ON pr.patient_id=p.id
+                WHERE p.phone=%s OR p.name=%s
+                ORDER BY pr.created_at DESC LIMIT 200
+            """, (current_user.get("phone", ""), current_user.get("name", "")))
+        else:
+            cursor.execute("""
+                SELECT pr.*, p.name as patient_name FROM prescriptions pr
+                LEFT JOIN patients p ON pr.patient_id=p.id
+                ORDER BY pr.created_at DESC LIMIT 200
+            """)
         rxs = cursor.fetchall()
-        # FEATURE 8 — real safety_status from DB, not hardcoded "SAFE"
         for rx in rxs:
             if not rx.get("safety_status"):
                 rx["safety_status"] = "SAFE"
@@ -1397,6 +1597,7 @@ def get_prescriptions():
 
 
 @app.route("/api/prescriptions/search", methods=["GET"])
+@require_roles("admin", "doctor", "pharmacist", "nurse")
 def search_prescriptions():
     q = request.args.get("q", "").strip()
     try:
@@ -1425,7 +1626,10 @@ def search_prescriptions():
 
 
 @app.route("/api/prescriptions/export", methods=["GET"])
+@require_roles("admin", "doctor", "pharmacist")
+@rate_limit(max_requests=5, window_seconds=60)
 def export_prescriptions_csv():
+    current_user = request.current_user
     try:
         db = get_db()
         cursor = db.cursor(dictionary=True)
@@ -1438,6 +1642,7 @@ def export_prescriptions_csv():
             ORDER BY pr.created_at DESC
         """)
         rows = cursor.fetchall()
+        audit(db, current_user["id"], "EXPORT_PRESCRIPTIONS", "prescriptions", None, f"Exported {len(rows)} prescriptions")
         output = StringIO()
         writer = csv.writer(output)
         writer.writerow(["ID","Patient Name","Medicine","Dosage","Duration",
@@ -1454,14 +1659,16 @@ def export_prescriptions_csv():
         response.headers["Content-Type"] = "text/csv"
         return response
     except Exception as e:
-        return jsonify({"error": str(e)}), 500
+        return jsonify({"error": "Failed to generate export file"}), 500
     finally:
         db.close()
 
 
 # FEATURE 11 — Prescription PDF with safety_status & safety_message shown
 @app.route("/api/prescriptions/<int:pid>/pdf", methods=["GET"])
+@require_roles("admin", "doctor", "pharmacist", "nurse", "patient")
 def prescription_pdf(pid):
+    current_user = request.current_user
     try:
         from reportlab.lib.pagesizes import letter
         from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
@@ -1480,6 +1687,15 @@ def prescription_pdf(pid):
         rx = cursor.fetchone()
         if not rx:
             return jsonify({"error": "Prescription not found"}), 404
+
+        # IDOR check: if patient role, verify ownership
+        if current_user["role"] == "patient":
+            is_owner = (
+                (rx.get("phone") and current_user.get("phone") and rx["phone"] == current_user["phone"]) or
+                (rx.get("patient_name") and current_user.get("name") and rx["patient_name"].strip().lower() == current_user["name"].strip().lower())
+            )
+            if not is_owner:
+                return jsonify({"error": "Forbidden: you can only download your own prescriptions"}), 403
 
         # Create PDF buffer
         buffer = BytesIO()
@@ -1590,11 +1806,16 @@ def prescription_pdf(pid):
 
 # FEATURE 12 — Add prescription with force_save + real safety_status column stored
 @app.route("/api/prescriptions", methods=["POST"])
+@require_roles("admin", "doctor")
 def add_prescription():
-    data       = request.json
-    drug       = data.get("medicine_name", "").lower().strip()
+    current_user = request.current_user
+    data       = request.get_json(silent=True) or {}
+    drug       = str(data.get("medicine_name") or "").lower().strip()
     patient_id = data.get("patient_id")
-    force_save = data.get("force_save", False)
+    force_save = bool(data.get("force_save", False))
+
+    if not drug or not patient_id:
+        return jsonify({"error": "Medicine name and patient ID are required"}), 400
 
     try:
         db = get_db()
@@ -1731,23 +1952,25 @@ def add_prescription():
 
 
 @app.route("/api/prescriptions/<int:rid>", methods=["DELETE"])
+@require_roles("admin", "doctor")
 def delete_prescription(rid):
+    current_user = request.current_user
     try:
         db = get_db()
         cursor = db.cursor()
         cursor.execute("DELETE FROM prescriptions WHERE id=%s", (rid,))
         db.commit()
-        uid = get_token_user(request)
-        audit(db, uid, "DELETE_PRESCRIPTION", "prescriptions", rid)
-        return jsonify({"message": "Prescription deleted successfully"})
+        audit(db, current_user["id"], "DELETE_PRESCRIPTION", "prescriptions", rid)
+        return jsonify({"message": "Prescription deleted successfully"}), 200
     except Exception as e:
-        return jsonify({"error": str(e)}), 400
+        return jsonify({"error": "Failed to delete prescription"}), 400
     finally:
         db.close()
 
 
 # FEATURE 13 — Prescription stats with safety_summary
 @app.route("/api/prescriptions/stats", methods=["GET"])
+@require_roles("admin", "doctor", "pharmacist", "nurse")
 def prescription_stats():
     try:
         db = get_db()

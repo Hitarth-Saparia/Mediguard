@@ -1,57 +1,284 @@
-# auth_utils.py
+# auth_utils.py — MediGuard AI Security & Authentication Utilities
 
+import os
+import re
+import time
+import uuid
+import hashlib
+import secrets
+import threading
 from functools import wraps
-
+from collections import defaultdict
+import bcrypt
+import jwt
 from flask import jsonify, request
 
+# ─────────────────────────────────────────────────────────────────────────────
+# JWT CONFIGURATION
+# ─────────────────────────────────────────────────────────────────────────────
+_DEFAULT_DEV_SECRET = None
 
-def get_token_user(req):
-    """Extract user_id from Bearer token. Returns None if invalid."""
-    token = req.headers.get("Authorization", "").replace("Bearer ", "").strip()
-    if token.startswith("mg_token_"):
+def _get_jwt_secret() -> str:
+    global _DEFAULT_DEV_SECRET
+    secret = os.getenv("JWT_SECRET", "").strip()
+    if not secret:
+        # Generate a runtime process secret so it's never a predictable hardcoded string
+        if _DEFAULT_DEV_SECRET is None:
+            _DEFAULT_DEV_SECRET = secrets.token_hex(32)
+        return _DEFAULT_DEV_SECRET
+    return secret
+
+def get_jwt_secret() -> str:
+    return _get_jwt_secret()
+
+JWT_SECRET = _get_jwt_secret()
+JWT_ALGORITHM = "HS256"
+JWT_EXPIRY_SECONDS = int(os.getenv("JWT_EXPIRY_SECONDS", str(24 * 3600)))  # 24 hours
+
+# In-memory token revocation blacklist: { token: revoked_at_timestamp }
+_REVOKED_TOKENS = {}
+_REVOCATION_LOCK = threading.Lock()
+
+def revoke_token(token: str) -> None:
+    """Blacklist a JWT token upon logout."""
+    if not token:
+        return
+    token = token.replace("Bearer ", "").strip()
+    with _REVOCATION_LOCK:
+        _REVOKED_TOKENS[token] = time.time()
+        # Clean up entries older than 48 hours to prevent unbounded memory growth
+        now = time.time()
+        expired = [t for t, ts in _REVOKED_TOKENS.items() if now - ts > 48 * 3600]
+        for t in expired:
+            _REVOKED_TOKENS.pop(t, None)
+
+def is_token_revoked(token: str) -> bool:
+    """Check if token is blacklisted."""
+    token = token.replace("Bearer ", "").strip()
+    with _REVOCATION_LOCK:
+        return token in _REVOKED_TOKENS
+
+def create_jwt_token(user_id: int, role: str, email: str = "") -> str:
+    """Create a signed, cryptographically secure JWT."""
+    now = int(time.time())
+    payload = {
+        "sub": str(user_id),
+        "role": str(role).lower().strip(),
+        "email": str(email).strip().lower(),
+        "iat": now,
+        "exp": now + JWT_EXPIRY_SECONDS,
+        "jti": str(uuid.uuid4())
+    }
+    return jwt.encode(payload, _get_jwt_secret(), algorithm=JWT_ALGORITHM)
+
+def verify_jwt_token(token: str) -> dict | None:
+    """Validate signature, expiration, structure, and blacklist status."""
+    if not token:
+        return None
+    token = token.replace("Bearer ", "").strip()
+    if is_token_revoked(token):
+        return None
+    try:
+        payload = jwt.decode(
+            token,
+            _get_jwt_secret(),
+            algorithms=[JWT_ALGORITHM],
+            options={"require": ["sub", "role", "exp", "iat"]}
+        )
+        return payload
+    except (jwt.ExpiredSignatureError, jwt.InvalidTokenError, Exception):
+        return None
+
+# ─────────────────────────────────────────────────────────────────────────────
+# PASSWORD SECURITY & TRANSPARENT MIGRATION
+# ─────────────────────────────────────────────────────────────────────────────
+
+def validate_password_strength(password: str) -> tuple[bool, str]:
+    """Ensure password meets reasonable minimum security requirements."""
+    if not password or not isinstance(password, str):
+        return False, "Password is required"
+    if len(password) < 8:
+        return False, "Password must be at least 8 characters long"
+    if len(password) > 128:
+        return False, "Password exceeds maximum allowable length"
+    if not re.search(r"[A-Z]", password):
+        return False, "Password must contain at least one uppercase letter"
+    if not re.search(r"[a-z]", password):
+        return False, "Password must contain at least one lowercase letter"
+    if not re.search(r"\d", password):
+        return False, "Password must contain at least one number"
+    if not re.search(r"[!@#$%^&*()_+\-=\[\]{};':\"\\|,.<>\/?]", password):
+        return False, "Password must contain at least one special character"
+    return True, ""
+
+def hash_password(password: str) -> str:
+    """Hash password using salted bcrypt with work factor 12."""
+    salt = bcrypt.gensalt(rounds=12)
+    return bcrypt.hashpw(password.encode("utf-8"), salt).decode("utf-8")
+
+def verify_password(plain_password: str, hashed: str) -> bool:
+    """Verify password against a bcrypt hash."""
+    if not plain_password or not hashed:
+        return False
+    try:
+        return bcrypt.checkpw(plain_password.encode("utf-8"), hashed.encode("utf-8"))
+    except Exception:
+        return False
+
+def verify_and_upgrade_password(plain_password: str, stored_hash: str, user_id: int = None, db = None) -> bool:
+    """
+    Verify password against stored hash.
+    Supports bcrypt and transparently upgrades legacy SHA-256 hashes to bcrypt on successful login.
+    """
+    if not plain_password or not stored_hash:
+        return False
+
+    # Check 1: Modern bcrypt hash
+    if stored_hash.startswith("$2b$") or stored_hash.startswith("$2a$"):
         try:
-            return int(token.replace("mg_token_", ""))
+            return bcrypt.checkpw(plain_password.encode("utf-8"), stored_hash.encode("utf-8"))
         except Exception:
-            pass
+            return False
+
+    # Check 2: Legacy SHA-256 hash (64 hex characters)
+    legacy_sha = hashlib.sha256(plain_password.encode("utf-8")).hexdigest()
+    if hmac_equal := secrets.compare_digest(legacy_sha, stored_hash):
+        # Auto-upgrade stored hash to bcrypt in database if user_id and db are provided
+        if user_id and db:
+            try:
+                new_bcrypt_hash = hash_password(plain_password)
+                cursor = db.cursor()
+                cursor.execute("UPDATE users SET password=%s WHERE id=%s", (new_bcrypt_hash, user_id))
+                db.commit()
+            except Exception:
+                pass
+        return True
+
+    return False
+
+# ─────────────────────────────────────────────────────────────────────────────
+# IDENTITY & RBAC RESOLUTION
+# ─────────────────────────────────────────────────────────────────────────────
+
+def get_token_user(req) -> int | None:
+    """Extract and verify user_id from Bearer token."""
+    raw_header = req.headers.get("Authorization", "").strip()
+    if not raw_header:
+        return None
+    token = raw_header.replace("Bearer ", "").strip()
+    payload = verify_jwt_token(token)
+    if payload and "sub" in payload:
+        try:
+            return int(payload["sub"])
+        except (ValueError, TypeError):
+            return None
     return None
 
+def get_current_user(req) -> dict | None:
+    """Resolve and return user record from the verified JWT."""
+    raw_header = req.headers.get("Authorization", "").strip()
+    if not raw_header:
+        return None
+    token = raw_header.replace("Bearer ", "").strip()
+    payload = verify_jwt_token(token)
+    if not payload or "sub" not in payload:
+        return None
 
-def get_current_user(req):
-    """Resolve the logged-in user record from the bearer token."""
-    user_id = get_token_user(req)
-    if not user_id:
+    try:
+        user_id = int(payload["sub"])
+    except (ValueError, TypeError):
         return None
 
     from config import get_db
-
     db = None
     try:
         db = get_db()
         cursor = db.cursor(dictionary=True)
-        cursor.execute("SELECT id, name, email, role FROM users WHERE id=%s", (user_id,))
-        return cursor.fetchone()
+        cursor.execute("SELECT id, name, email, role, phone FROM users WHERE id=%s", (user_id,))
+        user = cursor.fetchone()
+        if user:
+            return user
     except Exception:
-        return None
+        pass
     finally:
         if db:
-            db.close()
+            try:
+                db.close()
+            except Exception:
+                pass
 
+    # Fallback to cryptographically verified claims from the signed JWT
+    return {
+        "id": user_id,
+        "name": payload.get("name", "User"),
+        "email": payload.get("email", ""),
+        "role": payload.get("role", "patient"),
+        "phone": payload.get("phone", "")
+    }
 
 def require_roles(*roles):
-    """Decorator for simple role-based protection on Flask routes."""
-
-    allowed_roles = {role.lower() for role in roles}
+    """Decorator for strict role-based access control based on verified JWT."""
+    allowed_roles = {r.lower().strip() for r in roles}
 
     def decorator(fn):
         @wraps(fn)
         def wrapper(*args, **kwargs):
             user = get_current_user(request)
             if not user:
-                return jsonify({"error": "Unauthorized"}), 401
-            if allowed_roles and (user.get("role") or "").lower() not in allowed_roles:
-                return jsonify({"error": "Unauthorized"}), 403
+                return jsonify({"error": "Unauthorized: valid authentication token required"}), 401
+            user_role = (user.get("role") or "").lower().strip()
+            if allowed_roles and user_role not in allowed_roles:
+                return jsonify({"error": "Forbidden: insufficient permissions for this resource"}), 403
 
             request.current_user = user
+            return fn(*args, **kwargs)
+
+        return wrapper
+
+    return decorator
+
+# ─────────────────────────────────────────────────────────────────────────────
+# RATE LIMITING (SLIDING WINDOW)
+# ─────────────────────────────────────────────────────────────────────────────
+
+_RATE_LIMIT_STORE = defaultdict(list)
+_RATE_LIMIT_LOCK = threading.Lock()
+
+def rate_limit(max_requests: int = 5, window_seconds: int = 60, key_func=None):
+    """
+    Sliding window in-memory rate limiter per client IP or custom key.
+    Returns HTTP 429 with Retry-After when rate limit is exceeded.
+    """
+    def decorator(fn):
+        @wraps(fn)
+        def wrapper(*args, **kwargs):
+            if key_func:
+                client_key = key_func(request)
+            else:
+                client_key = request.headers.get("X-Forwarded-For", request.remote_addr or "127.0.0.1").split(",")[0].strip()
+            
+            endpoint_key = f"{request.path}:{client_key}"
+            now = time.time()
+            window_start = now - window_seconds
+
+            with _RATE_LIMIT_LOCK:
+                timestamps = _RATE_LIMIT_STORE[endpoint_key]
+                # Filter out expired timestamps
+                timestamps = [t for t in timestamps if t > window_start]
+                if len(timestamps) >= max_requests:
+                    retry_after = int(window_seconds - (now - timestamps[0])) + 1
+                    _RATE_LIMIT_STORE[endpoint_key] = timestamps
+                    resp = jsonify({
+                        "error": "Too many requests. Please slow down and try again later.",
+                        "retry_after_seconds": max(1, retry_after)
+                    })
+                    resp.status_code = 429
+                    resp.headers["Retry-After"] = str(max(1, retry_after))
+                    return resp
+
+                timestamps.append(now)
+                _RATE_LIMIT_STORE[endpoint_key] = timestamps
+
             return fn(*args, **kwargs)
 
         return wrapper

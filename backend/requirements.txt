@@ -6,3 +6,5 @@ python-dotenv
 reportlab
 requests
 pypdf
+bcrypt
+pyjwt

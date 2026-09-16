@@ -478,13 +478,16 @@ def register_doctor_portal(app):
         if done is not None:
             sets.append('done=%s'); vals.append(1 if done else 0)
         if not sets:
-            return jsonify({'error':'no fields'}),400
+            return jsonify({'error':'no fields'}), 400
         vals.append(tid)
+        vals.append(request.current_user['id'])
         db = get_db()
         try:
             c = db.cursor()
-            c.execute(f"UPDATE doctor_tasks SET {','.join(sets)} WHERE id=%s", tuple(vals))
+            c.execute(f"UPDATE doctor_tasks SET {','.join(sets)} WHERE id=%s AND doctor_user_id=%s", tuple(vals))
             db.commit()
+            if c.rowcount == 0:
+                return jsonify({'error': 'Task not found or unauthorized'}), 404
             return jsonify({'updated': True})
         finally:
             db.close()
@@ -495,23 +498,19 @@ def register_doctor_portal(app):
         db = get_db()
         try:
             c = db.cursor()
-            c.execute('DELETE FROM doctor_tasks WHERE id=%s', (tid,))
+            c.execute('DELETE FROM doctor_tasks WHERE id=%s AND doctor_user_id=%s', (tid, request.current_user['id']))
             db.commit()
+            if c.rowcount == 0:
+                return jsonify({'error': 'Task not found or unauthorized'}), 404
             return jsonify({'deleted': True})
         finally:
             db.close()
 
-    # ------------------ Notifications (doctor) ------------------
+    # ------------------ Notifications (authenticated user) ------------------
     @app.route('/api/notifications', methods=['GET'])
+    @require_roles()
     def list_notifications():
-        # allow any authenticated user (doctor/patient/admin) to fetch their notifications
-        uid = request.args.get('user_id')
-        # If not provided, try token
-        if not uid:
-            try:
-                uid = request.current_user['id']
-            except Exception:
-                return jsonify({'notifications': []})
+        uid = request.current_user['id']
         db = get_db()
         try:
             c = db.cursor(dictionary=True)
@@ -522,11 +521,12 @@ def register_doctor_portal(app):
             db.close()
 
     @app.route('/api/notifications/<int:nid>/read', methods=['PATCH'])
+    @require_roles()
     def mark_notification_read_doctor(nid):
         db = get_db()
         try:
             c = db.cursor()
-            c.execute('UPDATE notifications SET is_read=1 WHERE id=%s', (nid,))
+            c.execute('UPDATE notifications SET is_read=1 WHERE id=%s AND user_id=%s', (nid, request.current_user['id']))
             db.commit()
             return jsonify({'marked': True})
         finally:
