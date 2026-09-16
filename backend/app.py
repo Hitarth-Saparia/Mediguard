@@ -873,6 +873,7 @@ def get_audit_log():
 # ════════════════════════════════════════
 
 @app.route("/api/stats", methods=["GET"])
+@app.route("/api/analytics/summary", methods=["GET"])
 def stats():
     try:
         db = get_db()
