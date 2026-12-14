@@ -92,7 +92,6 @@ def register_doctor_portal(app):
             )
         """)
         db.commit()
-        db.close()
         c.execute("SHOW COLUMNS FROM doctors LIKE 'user_id'")
         if not c.fetchone():
             c.execute("ALTER TABLE doctors ADD COLUMN user_id INT DEFAULT NULL UNIQUE")

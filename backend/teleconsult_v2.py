@@ -5,6 +5,7 @@ teleconsult_v2.py - Teleconsultation routes with RBAC and Zoom meeting support.
 import base64
 import datetime
 import os
+import random
 
 import requests
 from flask import jsonify, request
@@ -75,10 +76,31 @@ def _normalize_zoom_meeting(data):
     }
 
 
+def _demo_zoom_meeting(topic, password="", reason=""):
+    demo_id = f"demo-{random.randint(100000000, 999999999)}"
+    pwd = password or "mediguard-demo"
+    return {
+        "meeting_id": demo_id,
+        "join_url": f"https://zoom.us/j/{demo_id}?pwd={pwd}",
+        "start_url": f"https://zoom.us/s/{demo_id}?pwd={pwd}",
+        "password": pwd,
+        "topic": topic,
+        "demo_mode": True,
+        "demo_label": "Demo Mode (Sample Meeting Link)",
+        "demo_reason": reason or "Zoom API credentials not configured",
+    }
+
+
 def _create_zoom_meeting(topic, scheduled_at, duration=30, password=""):
+    if os.getenv("ZOOM_DEMO_MODE", "").strip().lower() in ("1", "true", "yes"):
+        return _demo_zoom_meeting(topic, password=password, reason="ZOOM_DEMO_MODE enabled")
+
+    if not _zoom_configured():
+        return _demo_zoom_meeting(topic, password=password, reason="Zoom credentials not configured")
+
     token_result = _get_zoom_token()
     if token_result.get("error"):
-        return token_result
+        return _demo_zoom_meeting(topic, password=password, reason=token_result["error"])
 
     payload = {
         "topic": topic,
@@ -113,21 +135,23 @@ def _create_zoom_meeting(topic, scheduled_at, duration=30, password=""):
         if response.status_code == 401:
             refreshed = _get_zoom_token(force_refresh=True)
             if refreshed.get("error"):
-                return refreshed
+                return _demo_zoom_meeting(topic, password=password, reason=refreshed["error"])
             response = create_once(refreshed["access_token"])
         data = response.json()
     except Exception as exc:
-        return {"error": f"Unable to create Zoom meeting: {exc}"}
+        return _demo_zoom_meeting(topic, password=password, reason=f"Zoom API unreachable: {exc}")
 
     if not response.ok:
-        return {
-            "error": data.get("message") or data.get("reason") or "Zoom meeting creation failed",
-            "status_code": response.status_code,
-        }
+        return _demo_zoom_meeting(
+            topic,
+            password=password,
+            reason=data.get("message") or data.get("reason") or "Zoom meeting creation failed",
+        )
 
     meeting = _normalize_zoom_meeting(data)
     if not meeting["meeting_id"] or not meeting["join_url"] or not meeting["start_url"]:
-        return {"error": "Zoom meeting was created with incomplete meeting links"}
+        return _demo_zoom_meeting(topic, password=password, reason="Incomplete Zoom meeting links")
+    meeting["demo_mode"] = False
     return meeting
 
 
@@ -154,6 +178,9 @@ def _serialize_rows(rows):
         for key in ("scheduled_at", "started_at", "ended_at", "created_at"):
             if row.get(key) and hasattr(row[key], "isoformat"):
                 row[key] = row[key].isoformat()
+        row["demo_mode"] = str(row.get("zoom_meeting_id") or "").startswith("demo-")
+        if row["demo_mode"]:
+            row["demo_label"] = "Demo Mode (Sample Meeting Link)"
         row["join_enabled"] = False
         if row.get("scheduled_at"):
             row["join_enabled"] = bool(

@@ -1658,6 +1658,31 @@
     </div>
   </div>
   <div class="container" style="padding:3rem 1.5rem;">
+    <!-- AI Drug Interaction Checker Card -->
+    <div class="panel-card" id="drugInteractionCheckerCard" style="margin-bottom:2rem;border-top:3px solid #dc2626;">
+      <div class="panel-card-header">
+        <i data-lucide="shield-alert" style="width:20px;height:20px;color:#dc2626"></i>
+        <h3>AI Drug Interaction Checker</h3>
+      </div>
+      <div class="panel-card-body">
+        <p class="mb-1" style="color:#475569;">Enter two medicines or substances to screen for harmful drug-drug interactions, severity levels, and clinical guidance.</p>
+        <div class="form-grid-2">
+          <div class="form-group">
+            <label for="drugA">Medicine A</label>
+            <input type="text" id="drugA" class="form-input" placeholder="e.g., Aspirin" />
+          </div>
+          <div class="form-group">
+            <label for="drugB">Medicine B</label>
+            <input type="text" id="drugB" class="form-input" placeholder="e.g., Warfarin" />
+          </div>
+        </div>
+        <button class="btn-blue" id="checkDrugBtn" onclick="checkDrugInteraction()" style="margin-top:0.5rem;">
+          <i data-lucide="shield-check" style="width:16px;height:16px"></i> Check Interaction
+        </button>
+        <div id="drugResult" class="drug-result hidden" style="margin-top:1rem;padding:1rem;border-radius:0.75rem;"></div>
+      </div>
+    </div>
+
     <div class="clinical-options">
       <div class="clinical-option-card" id="clinicalOptionDiagnostic" onclick="showClinicalOption('diagnostic')">
         <div class="clinical-option-icon gradient-blue"><i data-lucide="activity" style="width:24px;height:24px"></i></div>

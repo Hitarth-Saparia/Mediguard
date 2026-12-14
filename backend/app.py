@@ -2598,26 +2598,126 @@ def delete_interaction(did):
 
 @app.route("/api/drug-interactions/check", methods=["POST"])
 def check_interaction():
-    data = request.json
-    dra  = data.get("drug_a", "").lower()
-    drb  = data.get("drug_b", "").lower()
+    import re
+    from ai_safety_guard import check_drug_interaction as sg_check, DRUG_INTERACTIONS as SG_INTERACTIONS, DRUG_ALTERNATIVES as SG_ALTERNATIVES
+
+    data = request.json or {}
+    raw_a = (data.get("drug_a") or "").strip()
+    raw_b = (data.get("drug_b") or "").strip()
+
+    if len(raw_a) < 2 or len(raw_b) < 2 or not re.search(r"[A-Za-z]", raw_a) or not re.search(r"[A-Za-z]", raw_b):
+        return jsonify({"error": "Please enter two valid medicine names (at least 2 characters each)."}), 400
+
+    aliases = {
+        "paracetamol": "acetaminophen",
+        "crocin": "acetaminophen",
+        "tylenol": "acetaminophen",
+        "disprin": "aspirin",
+        "ecosprin": "aspirin",
+        "advil": "ibuprofen",
+        "brufen": "ibuprofen",
+        "coumadin": "warfarin",
+    }
+
+    def expand_names(name):
+        low = name.lower().strip()
+        names = [low]
+        if low in aliases:
+            names.append(aliases[low])
+        for k, v in aliases.items():
+            if v == low and k not in names:
+                names.append(k)
+        return names
+
+    names_a = expand_names(raw_a)
+    names_b = expand_names(raw_b)
+
+    if set(names_a) & set(names_b):
+        return jsonify({"error": "Please enter two different medicine names to check for interactions."}), 400
+
+    # 1. Check AI Safety Guard curated clinical rules first
+    for na in names_a:
+        for nb in names_b:
+            sg_hit = sg_check(na, nb)
+            if sg_hit:
+                return jsonify({
+                    "interaction_found": True,
+                    "effect": sg_hit["effect"],
+                    "severity": sg_hit["severity"],
+                    "advice": sg_hit.get("advice", ""),
+                    "source": "ai_safety_guard",
+                    "details": {
+                        "drug_a": raw_a,
+                        "drug_b": raw_b,
+                        "effect": sg_hit["effect"],
+                        "severity": sg_hit["severity"],
+                        "advice": sg_hit.get("advice", ""),
+                    },
+                })
+
+    db = None
     try:
         db = get_db()
         cursor = db.cursor(dictionary=True)
-        cursor.execute("""
-            SELECT * FROM drug_interactions
-            WHERE (LOWER(drug_a)=%s AND LOWER(drug_b)=%s)
-               OR (LOWER(drug_a)=%s AND LOWER(drug_b)=%s)
-        """, (dra, drb, drb, dra))
-        result = cursor.fetchone()
-        if result:
-            return jsonify({
-                "interaction_found": True, "effect": result["effect"],
-                "severity": result["severity"], "details": result
-            })
-        return jsonify({"interaction_found": False, "message": "No known interaction found"})
+
+        # 2. Check MySQL drug_interactions table (exact match on aliases)
+        for na in names_a:
+            for nb in names_b:
+                cursor.execute("""
+                    SELECT * FROM drug_interactions
+                    WHERE (LOWER(drug_a)=%s AND LOWER(drug_b)=%s)
+                       OR (LOWER(drug_a)=%s AND LOWER(drug_b)=%s)
+                    LIMIT 1
+                """, (na, nb, nb, na))
+                result = cursor.fetchone()
+                if result:
+                    return jsonify({
+                        "interaction_found": True,
+                        "effect": result["effect"],
+                        "severity": result["severity"],
+                        "advice": "Consult a doctor or pharmacist before combining these medicines.",
+                        "source": "database",
+                        "details": result,
+                    })
+
+        # 3. Validate that both inputs are recognized medicines/substances
+        known_terms = set(aliases.keys()) | set(aliases.values()) | {
+            "alcohol", "caffeine", "vitamin c", "ascorbic acid", "amoxicillin",
+            "metformin", "atorvastatin", "omeprazole", "azithromycin", "cetirizine",
+            "lisinopril", "amlodipine", "losartan", "levothyroxine", "clopidogrel",
+            "naproxen", "diclofenac", "simvastatin", "prednisone", "ciprofloxacin",
+        } | set(SG_ALTERNATIVES.keys())
+        for pair_key in SG_INTERACTIONS:
+            for part in pair_key.split("+"):
+                known_terms.add(part.replace("_", " "))
+
+        def is_recognized(raw_name, norm_list):
+            if any(n in known_terms for n in norm_list):
+                return True
+            for n in norm_list:
+                cursor.execute("SELECT 1 FROM medicines WHERE LOWER(name) LIKE %s LIMIT 1", (f"%{n}%",))
+                if cursor.fetchone():
+                    return True
+                cursor.execute(
+                    "SELECT 1 FROM drug_interactions WHERE LOWER(drug_a) LIKE %s OR LOWER(drug_b) LIKE %s LIMIT 1",
+                    (f"%{n}%", f"%{n}%")
+                )
+                if cursor.fetchone():
+                    return True
+            return False
+
+        if not is_recognized(raw_a, names_a):
+            return jsonify({"error": f"Medicine '{raw_a}' was not recognized. Please check the spelling and enter a valid medicine name."}), 400
+        if not is_recognized(raw_b, names_b):
+            return jsonify({"error": f"Medicine '{raw_b}' was not recognized. Please check the spelling and enter a valid medicine name."}), 400
+
+        return jsonify({
+            "interaction_found": False,
+            "message": f"No known interaction found between {raw_a} and {raw_b}.",
+        })
     finally:
-        db.close()
+        if db:
+            db.close()
 
 
 @app.route("/api/drug-interactions/bulk-check/<int:patient_id>", methods=["GET"])
@@ -2986,7 +3086,9 @@ def book_appointment():
                     "start_url": meeting["start_url"],
                     "password": meeting["password"],
                     "consultation_id": consultation_id,
-                    "link_status": "generated",
+                    "link_status": "demo" if meeting.get("demo_mode") else "generated",
+                    "demo_mode": bool(meeting.get("demo_mode", False)),
+                    "demo_label": meeting.get("demo_label", ""),
                 }
                 final_status = "confirmed"
                 send_notification_to_doctors(

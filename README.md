@@ -1,225 +1,196 @@
-# MediGuard
+# MediGuard AI — SDG 3 Healthcare & Medication Safety Platform
 
-MediGuard is a full-stack healthcare management application with a browser-based frontend, a Python/Flask API, and a MySQL database. It brings patient records, prescriptions, pharmacy inventory, appointments, and clinical support tools together in one project.
+**MediGuard AI** is a full-stack healthcare management and medication safety platform built for **UN Sustainable Development Goal 3 (SDG 3: Good Health and Well-being)**. It brings AI-assisted drug interaction checking, Zoom teleconsultation (with automatic Demo Mode fallback), digital health records, pharmacy inventory tracking with low-stock alerts, and role-based clinical workflows into one accessible web application.
 
-> **Important:** MediGuard is a software project, not a medical device or a substitute for professional medical advice. Have a qualified clinician review clinical information and AI-generated output.
+> **Important:** MediGuard is an educational/capstone software prototype, not a medical device or a substitute for professional medical advice. Always have a qualified clinician review clinical information and AI-generated output.
 
-## What it includes
+---
 
-- Patient profiles, health records, and prescriptions
-- Prescription safety checks and drug-interaction lookup
-- Doctor appointments and teleconsultation integrations
-- Pharmacy search and pharmacy inventory management
-- Admin, doctor, pharmacist, nurse, and patient workflows
-- Emergency quick-access tools
-- Optional AI clinical and wellness features
-- CSV/PDF exports and notifications
+## SDG 3 Alignment (Good Health and Well-being)
 
-Some features depend on configured third-party services. The frontend can load without them, but database-backed features need a working MySQL database.
+- **Target 3.8 (Universal Health Coverage & Access to Safe Medicines):** Enables rural and urban patients to consult doctors remotely via teleconsultation and locate nearby pharmacies with live medicine availability.
+- **Target 3.d (Health Risk Reduction & Early Warning):** Prevents adverse drug events (ADEs) through automated drug-drug interaction screening, duplicate therapy detection, and prescription safety alerts.
 
-## How the project fits together
+---
 
-| Part | Technology | Purpose |
+## Problem Statement
+
+Medication errors, harmful drug-drug interactions, fragmented patient health records, and limited access to timely specialist consultations—especially in semi-urban and rural areas—cause preventable hospitalizations and treatment delays. Meanwhile, local pharmacies often lack real-time low-stock visibility for essential medicines.
+
+## Project Objective
+
+Build a unified, role-based healthcare web prototype that:
+1. Screens medicine pairs and prescriptions for dangerous drug interactions before dispensing.
+2. Connects patients and doctors through video teleconsultation with seamless booking and meeting links.
+3. Digitizes patient health records, prescriptions, and downloadable PDF summaries.
+4. Tracks pharmacy medicine stock with automated low-stock and out-of-stock alerts.
+
+---
+
+## Key Features
+
+- **AI Drug Interaction Checker & Safety Guard:** Screens medicine pairs (e.g., Aspirin + Warfarin, Ibuprofen + Aspirin, Paracetamol + Alcohol) with severity ratings (`CRITICAL`, `HIGH`, `MODERATE`), clinical advice, and friendly validation for unrecognized inputs.
+- **Teleconsultation (Zoom + Demo Mode Fallback):** Patients can book video appointments and receive instant Zoom meeting links. When Zoom API credentials are not configured, the backend automatically falls back to a clearly labelled **Demo Mode** sample meeting link.
+- **Digital Health Records & Prescriptions:** Create, view, and update patient profiles, allergies, current medications, prescriptions, and exportable PDF/CSV reports.
+- **Pharmacy Inventory & Low-Stock Alerts:** Add, update, restock, and delete medicines with automatic `In Stock`, `Low Stock`, and `Out of Stock` indicators.
+- **Role-Based Access Control (RBAC):** Dedicated workflows and JWT authentication for **Patient**, **Doctor**, **Pharmacist**, and **Admin** roles.
+- **Emergency Quick Access & Ayurveda Support:** Emergency hospital/ambulance workflows and integrative wellness lookup.
+
+---
+
+## Tech Stack
+
+| Layer | Technology | Purpose |
 |---|---|---|
-| Frontend | HTML, CSS, vanilla JavaScript | User interface, served as static files |
-| Backend | Python, Flask | REST API, authentication, and application logic |
-| Database | MySQL | Users, patients, appointments, pharmacy data, and more |
-| Optional services | OpenAI-compatible API, Zoom, Google OAuth, MSG91 | AI, video meetings, sign-in, and SMS |
+| Frontend | HTML5, CSS3, Vanilla JavaScript, Lucide Icons | Responsive single-page interface (`http://127.0.0.1:5500`) |
+| Backend | Python 3.10+, Flask, Flask-CORS | REST API, JWT + bcrypt auth, RBAC, PDF generation (`http://127.0.0.1:5001`) |
+| Database | MySQL 8+ | Users, patients, prescriptions, medicines, drug interactions, appointments |
+| Integrations | Zoom Server-to-Server OAuth (optional Demo fallback), OpenAI-compatible AI, Google OAuth, MSG91 | Video consults, clinical AI, sign-in, SMS |
 
-The frontend expects the API at `http://localhost:5001/api`. The local frontend server uses port `5500`.
+---
 
-## Project layout
+## Folder Structure
 
 ```text
 Mediguard/
 ├── frontend/
-│   ├── index.html                 # App entry point
-│   ├── script.js                  # Main interface and API calls
-│   ├── features.js                # Feature-specific interface logic
-│   ├── style.css                  # Main styles
-│   └── ...                        # Supporting styles and scripts
+│   ├── index.html                 # Main application entry point
+│   ├── script.js                  # Core UI logic and API client
+│   ├── features.js                # Teleconsult, AI safety, and clinical UI modules
+│   ├── emergency_quick_access.js  # Emergency workflow UI
+│   ├── style.css                  # Main stylesheet
+│   └── ...                        # Supporting CSS patches
 ├── backend/
-│   ├── app.py                     # Flask API entry point
-│   ├── auth_routes.py             # Authentication endpoints
-│   ├── ai_clinical_intelligence.py
-│   ├── pharmacy_routes.py
-│   ├── init_db.py                 # Create/verify application tables
+│   ├── app.py                     # Flask API entry point & core routes
+│   ├── auth_routes.py             # Extended auth (OTP / Google OAuth)
+│   ├── auth_utils.py              # JWT, bcrypt, RBAC, rate limiting
+│   ├── ai_safety_guard.py         # Drug interaction & prescription safety engine
+│   ├── ai_clinical_intelligence.py# Optional LLM clinical analysis & wellness plans
+│   ├── teleconsult_v2.py          # Zoom teleconsultation + Demo Mode fallback
+│   ├── doctor_portal.py           # Doctor profile, agenda, tasks, consultations
+│   ├── pharmacy_routes.py         # Pharmacy finder & live inventory management
+│   ├── emergency_quick_access.py  # Emergency dispatch routes
+│   ├── ayurveda.py                # Ayurveda wellness routes
+│   ├── init_db.py                 # Database table initializer
+│   ├── seed_data.py               # Synthetic sample data seeder
+│   ├── security_tests.py          # 15 automated security & RBAC tests
 │   ├── requirements.txt           # Python dependencies
-│   ├── .env.example               # Environment variable template
-│   └── ...                        # Other API modules and SQL files
-├── run.sh                         # Optional combined launcher
+│   └── .env.example               # Environment variable template
+├── requirements.txt               # Root Python requirements (-r backend/requirements.txt)
+├── run.sh                         # Combined Mac/Linux launcher
 └── README.md
 ```
 
-## Requirements
+---
 
-- Python 3.10 or newer
-- MySQL 8 or newer, running locally or reachable over the network
-- Git
+## Setup & Installation (macOS / Linux)
 
-External provider credentials are only needed for the corresponding integrations.
-
-## Get started
-
-### 1. Get the code
+### 1. Clone the repository
 
 ```bash
 git clone https://github.com/Hitarth-Saparia/Mediguard.git
 cd Mediguard
 ```
 
-### 2. Create the database
+### 2. Start MySQL and create the database
 
-Start MySQL, then create the database if it does not already exist:
-
+On macOS (if installed via MySQL Community Server):
 ```bash
-mysql -u root -p -e \
-  "CREATE DATABASE IF NOT EXISTS mediguard CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;"
+sudo /usr/local/mysql/support-files/mysql.server start
+```
+Then create the database:
+```bash
+mysql -u root -p -e "CREATE DATABASE IF NOT EXISTS mediguard CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;"
 ```
 
-Use the MySQL account that you plan to configure for the application if it is not `root`.
-
-### 3. Install Python dependencies
-
-From the project root:
+### 3. Create a virtual environment and install dependencies
 
 ```bash
 python3 -m venv backend/.venv
 source backend/.venv/bin/activate
-python -m pip install -r backend/requirements.txt
+pip install -r requirements.txt
 ```
 
-On Windows, activate the environment with:
-
-```powershell
-backend\.venv\Scripts\Activate.ps1
-```
-
-### 4. Configure the backend
-
-Copy the template once, then edit `backend/.env` with your local settings:
+### 4. Configure environment variables
 
 ```bash
 cp backend/.env.example backend/.env
 ```
+Edit `backend/.env` and set at minimum `DB_HOST`, `DB_USER`, `DB_PASSWORD`, `DB_NAME`, and `JWT_SECRET`.  
+*(Optional: leave `ZOOM_*` blank or set `ZOOM_DEMO_MODE=true` to use Demo Mode sample meeting links.)*
 
-At minimum, set the database connection values:
-
-```dotenv
-DB_HOST=localhost
-DB_USER=root
-DB_PASSWORD=your_mysql_password
-DB_NAME=mediguard
-```
-
-Do not overwrite an existing `backend/.env`; it may contain your local configuration. Never commit real credentials or API keys.
-
-### 5. Initialize the database tables
-
-With the virtual environment active:
+### 5. Initialize tables and load sample seed data
 
 ```bash
 cd backend
 python init_db.py
+python seed_data.py
 cd ..
 ```
 
-This connects using `backend/.env` and creates or verifies the application tables. The SQL files in `backend/` include additional feature schema and migration data; review them before applying them to an existing or production database.
+`seed_data.py` loads realistic synthetic patients, doctors, medicines, drug interactions, and demo accounts (no real personal data):
+- **Patient:** `patient@mediguard.demo` / `Demo@1234`
+- **Doctor:** `doctor@mediguard.demo` / `Demo@1234`
+- **Pharmacist:** `pharmacist@mediguard.demo` / `Demo@1234`
+- **Admin:** `admin@mediguard.demo` / `Demo@1234`
 
-## Run locally
+---
 
-Start the backend and frontend in separate terminals from the project root.
+## How to Run
 
-**Terminal 1 — backend API**
+### Option A: Two terminals (Recommended)
 
+**Terminal 1 — Backend API (`http://127.0.0.1:5001`):**
 ```bash
 cd backend
 .venv/bin/python app.py
 ```
 
-The API listens at `http://localhost:5001`.
-
-**Terminal 2 — frontend**
-
+**Terminal 2 — Frontend UI (`http://127.0.0.1:5500`):**
 ```bash
 cd frontend
 python3 -m http.server 5500 --bind 127.0.0.1
 ```
 
-Open [http://127.0.0.1:5500](http://127.0.0.1:5500) in your browser.
+Open **http://127.0.0.1:5500/index.html** in your browser.  
+Verify backend health at **http://127.0.0.1:5001/api/health**.
 
-To check the API and its database status, visit [http://localhost:5001/api/health](http://localhost:5001/api/health). Check the `database` field in the response: the API may respond while MySQL is unavailable, but database-backed features will not work.
-
-### Optional combined launcher
-
-The root `run.sh` starts both services and opens a browser. **It forcefully terminates processes using ports 5001 and 5500 before starting.** Use the separate-terminal instructions above if you do not want it to stop existing processes.
+### Option B: Unified launcher
 
 ```bash
 ./run.sh
 ```
 
-## Configuration
+---
 
-The complete template is in [`backend/.env.example`](backend/.env.example). Common settings:
+## Running Tests
 
-| Variable | Needed for | Notes |
-|---|---|---|
-| `DB_HOST` | Database | MySQL host; defaults to `localhost` |
-| `DB_USER` | Database | MySQL username; defaults to `root` |
-| `DB_PASSWORD` | Database | MySQL password |
-| `DB_NAME` | Database | Database name; defaults to `mediguard` |
-| `JWT_SECRET` | Authentication | Set a long, random value. If omitted, a temporary secret is generated and tokens will not survive a backend restart. |
-| `CLINICAL_AI_API_KEY` | AI features | API key for the configured clinical AI provider |
-| `CLINICAL_AI_MODEL` | AI features | Model name; defaults to `gpt-4.1-mini` |
-| `CLINICAL_AI_BASE_URL` | AI features | Optional API endpoint override |
-| `ZOOM_ACCOUNT_ID`, `ZOOM_CLIENT_ID`, `ZOOM_CLIENT_SECRET` | Video appointments | Zoom Server-to-Server OAuth credentials |
-| `GOOGLE_CLIENT_ID` | Google sign-in | Configure an OAuth client allowed to use your local frontend origin |
-| `MSG91_AUTHKEY`, `MSG91_TEMPLATE_ID` | SMS | MSG91 credentials and template |
-| `CORS_ALLOWED_ORIGINS` | Custom frontend origin | Optional comma-separated list of additional origins |
-
-Do not put secrets in frontend files. Anything shipped to a browser is visible to users.
-
-## API overview
-
-The Flask API is rooted at `/api/`. Main endpoint groups include:
-
-- `/auth` — registration, login, and profile operations
-- `/patients`, `/prescriptions` — patient and prescription records
-- `/drug-interactions` — interaction lookup and management
-- `/appointments`, `/teleconsult` — appointments and video meetings
-- `/inventory`, `/my-pharmacy` — pharmacy stock operations
-- `/ai` — clinical and wellness support
-- `/emergency` — emergency workflows
-- `/admin` — administration and analytics
-- `/health` — API and database health status
-
-Most account-specific operations require a signed-in user. Protected requests use a bearer token in the `Authorization` header:
-
-```text
-Authorization: Bearer <token>
+```bash
+cd backend
+.venv/bin/python security_tests.py
 ```
 
-## Troubleshooting
+---
 
-| Symptom | What to check |
-|---|---|
-| `Can't connect to MySQL server` | Confirm MySQL is running, the host/port are correct, and the credentials in `backend/.env` work. |
-| `Unknown database 'mediguard'` | Create the database using the command in **Create the database**. |
-| `ModuleNotFoundError` when starting Flask | Activate `backend/.venv` and install `backend/requirements.txt`. |
-| Port 5001 or 5500 is already in use | Stop the process you own using that port, or choose another port and update the frontend API URL/CORS configuration to match. |
-| Google sign-in is rejected | Add the frontend origin you are using (for example, `http://127.0.0.1:5500`) to the OAuth client's authorized origins. |
-| AI, Zoom, or SMS tools are unavailable | Check that the corresponding credentials are set; these integrations are optional. |
+## Screenshots
 
-## Tests and development notes
+All 9 capstone verification screenshots are saved in [`docs/screenshots/`](docs/screenshots/):
 
-- `backend/smoke_test.py` exercises API flows against a running backend and writes test data. Run it only against a development or disposable database.
-- `backend/security_tests.py` contains security-focused checks.
-- The frontend is served directly; there is no frontend package install or build step.
+- [Homepage](docs/screenshots/01_homepage.png) — Landing page & SDG 3 overview
+- [Login Modal](docs/screenshots/02_login_modal.png) — Role-based login with security verification
+- [Patient Dashboard](docs/screenshots/03_patient_dashboard.png) — Patient overview, vitals, appointments, and care timeline
+- [Drug Interaction Input](docs/screenshots/04_drug_interaction_input.png) — AI Drug Interaction Checker (`Aspirin` + `Warfarin`)
+- [Drug Interaction Warning](docs/screenshots/05_drug_interaction_warning.png) — `CRITICAL` bleeding risk warning & clinical advice
+- [Drug Interaction Error Handling](docs/screenshots/06_drug_interaction_error.png) — Friendly validation error for unrecognized medicine
+- [Teleconsultation](docs/screenshots/07_teleconsultation.png) — Video consultation booking & Zoom meeting link
+- [Digital Health Records](docs/screenshots/08_health_records.png) — Doctor Portal Patient Registry
+- [Pharmacy Inventory](docs/screenshots/09_pharmacy_inventory.png) — Live Pharmacy Inventory with Low Stock & Out of Stock alerts
 
-## Security and clinical use
+---
 
-- Keep `backend/.env` private and rotate any credentials that may have been exposed.
-- Use a unique `JWT_SECRET` outside local development.
-- Do not deploy Flask's development server (`python app.py`) to production.
-- Review authentication, authorization, privacy, and medical safety requirements before using real patient data.
-- AI output is decision support only and must be reviewed by a qualified professional.
+## Future Scope
+
+- Integration with national digital health IDs (e.g., ABHA / FHIR-compliant EHR exchange).
+- Multilingual voice-assisted symptom & prescription guidance for rural patients.
+- Automated barcode/OCR prescription scanning using Vision AI.
+- Predictive pharmacy demand forecasting for essential medicines.

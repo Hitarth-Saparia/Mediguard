@@ -2199,6 +2199,7 @@ async function checkDrugInteraction() {
         result.classList.add('danger');
         result.innerHTML = '<h4>⚠️ Dangerous Interaction Detected!</h4>' +
           '<p><strong>' + esc(drugA) + '</strong> + <strong>' + esc(drugB) + '</strong>: ' + esc(data.effect) + '</p>' +
+          (data.advice ? '<p style="margin-top:0.35rem;font-size:0.85rem;color:#7f1d1d;"><strong>Advice:</strong> ' + esc(data.advice) + '</p>' : '') +
           '<p style="margin-top:0.5rem;font-size:0.85rem;color:#dc2626;">Severity: <strong>' + esc(data.severity||'HIGH') + '</strong></p>';
       } else {
         result.classList.add('safe');

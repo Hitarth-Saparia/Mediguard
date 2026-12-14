@@ -95,16 +95,16 @@ Update your `.env` file:
 # Database Configuration
 DB_HOST=localhost
 DB_USER=root
-DB_PASSWORD=1234
+DB_PASSWORD=your_database_password
 DB_NAME=mediguard
 
-# Google Maps API Key (REQUIRED for place search)
-GOOGLE_MAPS_API_KEY=AIzaSyCI63fhDphtk84JeAYweIp-kSqlqiXP5Oc
+# Google Maps API Key (OPTIONAL for place search)
+GOOGLE_MAPS_API_KEY=your_google_maps_api_key
 
-# Zoom Configuration (for telemedicine)
-ZOOM_ACCOUNT_ID=zklvjtbpSuydl8w0rzQjww
-ZOOM_CLIENT_ID=l10rPJNSVuSELC9NDgh6w
-ZOOM_CLIENT_SECRET=L4p3cuh0wU1tNt3mvGUau2TiWbu4PfEH
+# Zoom Configuration (optional - falls back to Demo Mode if omitted)
+ZOOM_ACCOUNT_ID=your_zoom_account_id
+ZOOM_CLIENT_ID=your_zoom_client_id
+ZOOM_CLIENT_SECRET=your_zoom_client_secret
 ```
 
 ### 3. BACKEND FILE UPDATES
