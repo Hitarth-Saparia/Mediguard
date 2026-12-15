@@ -1310,6 +1310,7 @@ def register_pharmacy_routes(app):
         return live_inventory_get()
     
     @app.route("/api/my-pharmacy/update-stock", methods=["POST"])
+    @app.route("/api/my-pharmacy/update", methods=["POST"])
     def compat_my_pharmacy_update_stock():
         """Backward compat: redirect to live-inventory/update-stock"""
         return live_inventory_update_stock()
@@ -1330,6 +1331,7 @@ def register_pharmacy_routes(app):
         return live_inventory_get_alerts()
     
     @app.route("/api/my-pharmacy/initialize-stock", methods=["POST"])
+    @app.route("/api/my-pharmacy/initialize", methods=["POST"])
     def compat_my_pharmacy_initialize_stock():
         """Backward compat: Stock now auto-initializes on first access"""
         user_id = get_token_user(request)
@@ -1371,3 +1373,93 @@ def register_pharmacy_routes(app):
         
         except Exception as e:
             return jsonify({"error": f"Error: {str(e)}"}), 500
+
+    @app.route("/api/pharmacies/<int:pid>/inventory", methods=["GET"])
+    def get_pharmacy_inventory_detail(pid):
+        db = None
+        try:
+            db = get_db()
+            c = db.cursor(dictionary=True)
+            c.execute("SELECT * FROM pharmacies WHERE id=%s", (pid,))
+            pharmacy = c.fetchone()
+            if not pharmacy:
+                return jsonify({"error": "Pharmacy not found"}), 404
+            c.execute(
+                "SELECT * FROM pharmacy_inventory WHERE pharmacy_id=%s ORDER BY medicine_name ASC LIMIT 500",
+                (pid,),
+            )
+            inv = c.fetchall()
+            for item in inv:
+                qty = int(item.get("quantity") or 0)
+                thresh = int(item.get("threshold_limit") or 10)
+                item["stock_status"] = (
+                    "out_of_stock" if qty <= 0 else ("low_stock" if qty <= thresh else "in_stock")
+                )
+            return jsonify({"pharmacy": pharmacy, "inventory": inv}), 200
+        except Exception as e:
+            return jsonify({"error": f"Database error: {str(e)}"}), 500
+        finally:
+            if db:
+                db.close()
+
+    @app.route("/api/pharmacies/search", methods=["GET"])
+    def search_pharmacies_with_medicine():
+        medicine = (request.args.get("medicine") or request.args.get("q") or "").strip()
+        if not medicine:
+            return jsonify({"results": []}), 200
+        lat = request.args.get("lat", type=float)
+        lng = request.args.get("lng", type=float)
+        db = None
+        try:
+            db = get_db()
+            c = db.cursor(dictionary=True)
+            c.execute(
+                """SELECT p.*, pi.medicine_name, pi.generic_name, pi.quantity, pi.unit_price, pi.threshold_limit
+                   FROM pharmacies p
+                   JOIN pharmacy_inventory pi ON pi.pharmacy_id = p.id
+                   WHERE LOWER(pi.medicine_name) LIKE %s OR LOWER(COALESCE(pi.generic_name, '')) LIKE %s
+                   ORDER BY pi.quantity DESC LIMIT 50""",
+                (f"%{medicine.lower()}%", f"%{medicine.lower()}%"),
+            )
+            rows = c.fetchall()
+            for r in rows:
+                qty = int(r.get("quantity") or 0)
+                thresh = int(r.get("threshold_limit") or 10)
+                r["stock_status"] = (
+                    "out_of_stock" if qty <= 0 else ("low_stock" if qty <= thresh else "in_stock")
+                )
+                if lat is not None and lng is not None and r.get("latitude") and r.get("longitude"):
+                    r["distance_km"] = round(
+                        haversine_distance(lat, lng, float(r["latitude"]), float(r["longitude"])), 2
+                    )
+            return jsonify({"results": rows}), 200
+        except Exception as e:
+            return jsonify({"error": f"Database error: {str(e)}"}), 500
+        finally:
+            if db:
+                db.close()
+
+    @app.route("/api/pharmacies/medicines/list", methods=["GET"])
+    def list_pharmacy_medicines():
+        q = (request.args.get("q") or "").strip().lower()
+        db = None
+        try:
+            db = get_db()
+            c = db.cursor(dictionary=True)
+            if q:
+                c.execute(
+                    """SELECT DISTINCT medicine_name, generic_name FROM pharmacy_inventory
+                       WHERE LOWER(medicine_name) LIKE %s OR LOWER(COALESCE(generic_name, '')) LIKE %s
+                       ORDER BY medicine_name ASC LIMIT 20""",
+                    (f"%{q}%", f"%{q}%"),
+                )
+            else:
+                c.execute(
+                    "SELECT DISTINCT medicine_name, generic_name FROM pharmacy_inventory ORDER BY medicine_name ASC LIMIT 20"
+                )
+            return jsonify({"medicines": c.fetchall()}), 200
+        except Exception as e:
+            return jsonify({"error": f"Database error: {str(e)}"}), 500
+        finally:
+            if db:
+                db.close()

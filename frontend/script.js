@@ -1858,8 +1858,8 @@ function filterPrescriptions(q) {
   );
 
   // Date filter
-  const startDate = document.getElementById('presStartDate').value;
-  const endDate = document.getElementById('presEndDate').value;
+  const startDate = document.getElementById('presStartDate')?.value || '';
+  const endDate = document.getElementById('presEndDate')?.value || '';
   if (startDate || endDate) {
     filtered = filtered.filter(rx => {
       const rxDate = new Date(rx.created_at).toISOString().split('T')[0];
@@ -6329,21 +6329,24 @@ navigate = function(page, ...args) {
 /* --- NEW RESTRUCTURED PHARMACY LOGIC --- */
 let _pharmMode = 'place'; 
 
-function switchPharmacyFinder(mode) {
+function switchPharmacyFinder(mode, ev) {
     _pharmMode = mode;
     const input = document.getElementById('pharm-search-input');
     
     // Update tab UI
     document.querySelectorAll('.pharm-tab-btn').forEach(t => t.classList.remove('active'));
-    if (event) event.target.classList.add('active');
+    if (ev && ev.target) ev.target.classList.add('active');
 
-    input.placeholder = (mode === 'place') ? "Search any place (Global Maps)..." : "Search medicine name (Local Stock)...";
+    if (input) {
+        input.placeholder = (mode === 'place') ? "Search any place (Global Maps)..." : "Search medicine name (Local Stock)...";
+    }
 }
 
 async function handlePharmacySearch() {
-    const query = document.getElementById('pharm-search-input').value;
+    const inputEl = document.getElementById('pharm-search-input');
     const results = document.getElementById('pharmacy-results');
-    if(!query) return;
+    const query = inputEl ? inputEl.value : '';
+    if(!query || !results) return;
     results.innerHTML = "Searching...";
 
     if (_pharmMode === 'place') {
@@ -6365,11 +6368,12 @@ async function handlePharmacySearch() {
 
 /* --- OWN STOCK MANAGEMENT (For Pharmacists) --- */
 async function loadMyInventory() {
+    const list = document.getElementById('own-inventory-list');
+    if (!list) return;
     const res = await fetch(`${API}/api/my-pharmacy/inventory`, {
         headers: { 'Authorization': `Bearer ${authToken}` }
     });
     const data = await res.json();
-    const list = document.getElementById('own-inventory-list');
     
     if(!data.inventory || data.inventory.length === 0) {
         list.innerHTML = `<button onclick="initializeMyStock()">Setup Inventory (20 units default)</button>`;
@@ -6389,7 +6393,7 @@ async function loadMyInventory() {
 }
 
 async function updateMyStock(id, change) {
-    await fetch(`${API}/api/my-pharmacy/update`, {
+    await fetch(`${API}/api/my-pharmacy/update-stock`, {
         method: 'POST',
         headers: {'Content-Type': 'application/json', 'Authorization': `Bearer ${authToken}`},
         body: JSON.stringify({id, change})
@@ -6398,7 +6402,7 @@ async function updateMyStock(id, change) {
 }
 
 async function initializeMyStock() {
-    await fetch(`${API}/api/my-pharmacy/initialize`, {
+    await fetch(`${API}/api/my-pharmacy/initialize-stock`, {
         method: 'POST',
         headers: {'Authorization': `Bearer ${authToken}`}
     });

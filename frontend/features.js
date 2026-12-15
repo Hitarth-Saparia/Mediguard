@@ -2,6 +2,8 @@
    features.js  –  MediGuard AI: Teleconsultation + Live Pharmacy Inventory
    Append the contents of this file to the end of your existing script.js
    ═══════════════════════════════════════════════════════════════════════ */
+(function () {
+'use strict';
 function escapeHtml(str) {
   if (str === null || str === undefined) return '';
   return String(str)
@@ -973,11 +975,12 @@ async function handlePharmacySearch() {
 
 /* --- OWN STOCK MANAGEMENT (For Pharmacists) --- */
 async function loadMyInventory() {
+    const list = document.getElementById('own-inventory-list');
+    if (!list) return;
     const res = await fetch(`${API}/api/my-pharmacy/inventory`, {
         headers: { 'Authorization': `Bearer ${authToken}` }
     });
     const data = await res.json();
-    const list = document.getElementById('own-inventory-list');
     
     if(!data.inventory || data.inventory.length === 0) {
         list.innerHTML = `<button onclick="initializeMyStock()">Setup Inventory (20 units default)</button>`;
@@ -997,7 +1000,7 @@ async function loadMyInventory() {
 }
 
 async function updateMyStock(id, change) {
-    await fetch(`${API}/api/my-pharmacy/update`, {
+    await fetch(`${API}/api/my-pharmacy/update-stock`, {
         method: 'POST',
         headers: {'Content-Type': 'application/json', 'Authorization': `Bearer ${authToken}`},
         body: JSON.stringify({id, change})
@@ -1006,7 +1009,7 @@ async function updateMyStock(id, change) {
 }
 
 async function initializeMyStock() {
-    await fetch(`${API}/api/my-pharmacy/initialize`, {
+    await fetch(`${API}/api/my-pharmacy/initialize-stock`, {
         method: 'POST',
         headers: {'Authorization': `Bearer ${authToken}`}
     });
@@ -1014,9 +1017,21 @@ async function initializeMyStock() {
 }
 
 /* --- UPDATE NAVIGATION WRAPPER --- */
-const _oldNavigate = navigate;
-navigate = function(page, ...args) {
+const _oldNavigate = window.navigate;
+window.navigate = function(page, ...args) {
   if (typeof _oldNavigate === 'function') _oldNavigate(page, ...args);
-  if (page === 'pharmacy') setTimeout(() => switchPharmacyFinder('place'), 100);
+  if (page === 'pharmacy') setTimeout(() => typeof switchPharmacyFinder === 'function' && switchPharmacyFinder('place'), 100);
   if (page === 'inventory') setTimeout(loadMyInventory, 100);
 };
+
+// Expose unique teleconsultation helpers globally without clobbering script.js
+const _exports = {
+  switchTeleTab, loadTeleStats, loadDoctorPicker, renderDoctorPicker,
+  selectDoctor, bookZoomConsultation, loadDoctors, selectDoctorAndBook,
+  loadConsultations, loadUpcomingMeetings, startConsultation,
+  openEndConsultModal, submitEndConsultation, restrictTelemedicineAccess
+};
+Object.entries(_exports).forEach(([k, fn]) => {
+  if (typeof window[k] === 'undefined') window[k] = fn;
+});
+})();
