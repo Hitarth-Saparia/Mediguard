@@ -13,13 +13,12 @@ HOW TO WIRE IN:
        OTP_EXPIRE_MINUTES=10
 """
 
-import random, string, datetime, hashlib, os, requests
+import random, string, datetime, hashlib, os, json, secrets, requests
 from flask import request, jsonify
 from config import get_db
-from auth_utils import create_jwt_token, rate_limit
+from auth_utils import create_jwt_token, rate_limit, _get_redis
 
-# ── In-memory OTP store  { phone_e164: {otp, expires_at, attempts} }
-# For production use Redis or a DB table instead.
+# Fallback in-memory OTP store if both Redis and MySQL are unavailable
 _otp_store: dict = {}
 
 GOOGLE_CLIENT_ID  = os.getenv("GOOGLE_CLIENT_ID", "")
@@ -86,6 +85,15 @@ def _ensure_auth_tables():
             c.execute("ALTER TABLE users ADD COLUMN avatar VARCHAR(500) DEFAULT NULL")
         except Exception:
             pass
+        c.execute("""
+            CREATE TABLE IF NOT EXISTS otp_codes (
+                phone_e164 VARCHAR(32) PRIMARY KEY,
+                otp_hash   VARCHAR(64) NOT NULL,
+                expires_at DATETIME NOT NULL,
+                attempts   INT DEFAULT 0,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
         db.commit()
     finally:
         db.close()
@@ -132,6 +140,121 @@ def _get_or_create_user_by_google(db, gid: str, email: str, name: str, picture: 
 
 # from auth_utils import create_jwt_token, rate_limit
 
+def _save_otp(e164: str, otp: str, expires: datetime.datetime) -> None:
+    otp_hash = _hash(otp)
+    r = _get_redis()
+    if r is not None:
+        try:
+            payload = json.dumps({"otp_hash": otp_hash, "attempts": 0})
+            r.setex(f"otp:{e164}", OTP_EXPIRE_MINS * 60, payload)
+            return
+        except Exception:
+            pass
+    db = None
+    try:
+        db = get_db()
+        c = db.cursor()
+        c.execute("""
+            CREATE TABLE IF NOT EXISTS otp_codes (
+                phone_e164 VARCHAR(32) PRIMARY KEY,
+                otp_hash   VARCHAR(64) NOT NULL,
+                expires_at DATETIME NOT NULL,
+                attempts   INT DEFAULT 0,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+        c.execute(
+            "REPLACE INTO otp_codes (phone_e164, otp_hash, expires_at, attempts) VALUES (%s, %s, %s, 0)",
+            (e164, otp_hash, expires),
+        )
+        db.commit()
+        return
+    except Exception:
+        pass
+    finally:
+        if db:
+            try:
+                db.close()
+            except Exception:
+                pass
+    _otp_store[e164] = {"otp_hash": otp_hash, "expires_at": expires, "attempts": 0}
+
+
+def _verify_and_consume_otp(e164: str, otp_input: str) -> tuple[bool, str, int]:
+    """Verify OTP against Redis, MySQL, or fallback store. Returns (ok, error_msg, status_code)."""
+    input_hash = _hash(otp_input)
+    r = _get_redis()
+    if r is not None:
+        try:
+            raw = r.get(f"otp:{e164}")
+            if not raw:
+                return False, "No OTP requested for this number", 400
+            rec = json.loads(raw)
+            if rec.get("attempts", 0) >= MAX_OTP_ATTEMPTS:
+                r.delete(f"otp:{e164}")
+                return False, "Too many wrong attempts. Request a new OTP.", 429
+            if not secrets.compare_digest(input_hash, rec.get("otp_hash", "")):
+                rec["attempts"] = rec.get("attempts", 0) + 1
+                ttl = max(1, r.ttl(f"otp:{e164}"))
+                r.setex(f"otp:{e164}", ttl, json.dumps(rec))
+                left = MAX_OTP_ATTEMPTS - rec["attempts"]
+                return False, f"Incorrect OTP. {left} attempt(s) left.", 401
+            r.delete(f"otp:{e164}")
+            return True, "", 200
+        except Exception:
+            pass
+
+    db = None
+    try:
+        db = get_db()
+        c = db.cursor(dictionary=True)
+        c.execute("SELECT otp_hash, expires_at, attempts FROM otp_codes WHERE phone_e164=%s", (e164,))
+        rec = c.fetchone()
+        if not rec:
+            return False, "No OTP requested for this number", 400
+        if rec["attempts"] >= MAX_OTP_ATTEMPTS:
+            c.execute("DELETE FROM otp_codes WHERE phone_e164=%s", (e164,))
+            db.commit()
+            return False, "Too many wrong attempts. Request a new OTP.", 429
+        if datetime.datetime.utcnow() > rec["expires_at"]:
+            c.execute("DELETE FROM otp_codes WHERE phone_e164=%s", (e164,))
+            db.commit()
+            return False, "OTP has expired. Request a new one.", 400
+        if not secrets.compare_digest(input_hash, rec["otp_hash"]):
+            new_attempts = rec["attempts"] + 1
+            c.execute("UPDATE otp_codes SET attempts=%s WHERE phone_e164=%s", (new_attempts, e164))
+            db.commit()
+            left = MAX_OTP_ATTEMPTS - new_attempts
+            return False, f"Incorrect OTP. {left} attempt(s) left.", 401
+        c.execute("DELETE FROM otp_codes WHERE phone_e164=%s", (e164,))
+        db.commit()
+        return True, "", 200
+    except Exception:
+        pass
+    finally:
+        if db:
+            try:
+                db.close()
+            except Exception:
+                pass
+
+    rec = _otp_store.get(e164)
+    if not rec:
+        return False, "No OTP requested for this number", 400
+    if rec["attempts"] >= MAX_OTP_ATTEMPTS:
+        _otp_store.pop(e164, None)
+        return False, "Too many wrong attempts. Request a new OTP.", 429
+    if datetime.datetime.utcnow() > rec["expires_at"]:
+        _otp_store.pop(e164, None)
+        return False, "OTP has expired. Request a new one.", 400
+    if not secrets.compare_digest(input_hash, rec["otp_hash"]):
+        rec["attempts"] += 1
+        left = MAX_OTP_ATTEMPTS - rec["attempts"]
+        return False, f"Incorrect OTP. {left} attempt(s) left.", 401
+    _otp_store.pop(e164, None)
+    return True, "", 200
+
+
 def register_auth_routes(app):
     try:
         _ensure_auth_tables()
@@ -153,11 +276,7 @@ def register_auth_routes(app):
         otp  = _gen_otp(6)
         expires = datetime.datetime.utcnow() + datetime.timedelta(minutes=OTP_EXPIRE_MINS)
 
-        _otp_store[e164] = {
-            "otp":        otp,
-            "expires_at": expires,
-            "attempts":   0,
-        }
+        _save_otp(e164, otp, expires)
 
         # Send SMS via MSG91 if configured
         _send_otp_sms(e164, otp)
@@ -178,27 +297,10 @@ def register_auth_routes(app):
         if not phone or not otp_input:
             return jsonify({"error": "Phone and OTP are required"}), 400
 
-        e164    = _e164(phone, country_code)
-        record  = _otp_store.get(e164)
-
-        if not record:
-            return jsonify({"error": "No OTP requested for this number"}), 400
-
-        if record["attempts"] >= MAX_OTP_ATTEMPTS:
-            _otp_store.pop(e164, None)
-            return jsonify({"error": "Too many wrong attempts. Request a new OTP."}), 429
-
-        if datetime.datetime.utcnow() > record["expires_at"]:
-            _otp_store.pop(e164, None)
-            return jsonify({"error": "OTP has expired. Request a new one."}), 400
-
-        if otp_input != record["otp"]:
-            record["attempts"] += 1
-            left = MAX_OTP_ATTEMPTS - record["attempts"]
-            return jsonify({"error": f"Incorrect OTP. {left} attempt(s) left."}), 401
-
-        # OTP correct – clear and log in
-        _otp_store.pop(e164, None)
+        e164 = _e164(phone, country_code)
+        ok, err_msg, code = _verify_and_consume_otp(e164, otp_input)
+        if not ok:
+            return jsonify({"error": err_msg}), code
 
         try:
             _ensure_auth_tables()
