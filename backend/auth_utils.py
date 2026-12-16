@@ -350,10 +350,67 @@ def require_roles(*roles):
 _RATE_LIMIT_STORE = defaultdict(list)
 _RATE_LIMIT_LOCK = threading.Lock()
 
+def _check_rate_limit_redis(r, key: str, max_requests: int, window_seconds: int, now: float) -> int | None:
+    """Return retry_after seconds if limited, 0 if allowed, or None on Redis error."""
+    try:
+        rkey = f"rl:{key}"
+        pipe = r.pipeline()
+        pipe.zremrangebyscore(rkey, 0, now - window_seconds)
+        pipe.zcard(rkey)
+        _, count = pipe.execute()
+        if count >= max_requests:
+            oldest = r.zrange(rkey, 0, 0, withscores=True)
+            oldest_ts = oldest[0][1] if oldest else now
+            return max(1, int(window_seconds - (now - oldest_ts)) + 1)
+        pipe2 = r.pipeline()
+        pipe2.zadd(rkey, {f"{now}:{uuid.uuid4().hex[:6]}": now})
+        pipe2.expire(rkey, window_seconds)
+        pipe2.execute()
+        return 0
+    except Exception:
+        return None
+
+
+def _check_rate_limit_db(key: str, max_requests: int, window_seconds: int, now: float) -> int | None:
+    """Return retry_after seconds if limited, 0 if allowed, or None if DB unavailable."""
+    db = None
+    try:
+        from config import get_db
+        db = get_db()
+        c = db.cursor()
+        c.execute("""
+            CREATE TABLE IF NOT EXISTS rate_limits (
+                id INT AUTO_INCREMENT PRIMARY KEY,
+                limit_key VARCHAR(255) NOT NULL,
+                hit_at DOUBLE NOT NULL,
+                INDEX idx_rl_key_time (limit_key, hit_at)
+            )
+        """)
+        window_start = now - window_seconds
+        c.execute("DELETE FROM rate_limits WHERE limit_key=%s AND hit_at <= %s", (key, window_start))
+        c.execute("SELECT hit_at FROM rate_limits WHERE limit_key=%s ORDER BY hit_at ASC", (key,))
+        rows = c.fetchall()
+        if len(rows) >= max_requests:
+            db.commit()
+            oldest_ts = float(rows[0][0])
+            return max(1, int(window_seconds - (now - oldest_ts)) + 1)
+        c.execute("INSERT INTO rate_limits (limit_key, hit_at) VALUES (%s, %s)", (key, now))
+        db.commit()
+        return 0
+    except Exception:
+        return None
+    finally:
+        if db:
+            try:
+                db.close()
+            except Exception:
+                pass
+
+
 def rate_limit(max_requests: int = 5, window_seconds: int = 60, key_func=None):
     """
-    Sliding window in-memory rate limiter per client IP or custom key.
-    Returns HTTP 429 with Retry-After when rate limit is exceeded.
+    Sliding window rate limiter per client IP or custom key.
+    Uses Redis -> MySQL -> in-memory fallback. Returns HTTP 429 with Retry-After when exceeded.
     """
     def decorator(fn):
         @wraps(fn)
@@ -362,28 +419,37 @@ def rate_limit(max_requests: int = 5, window_seconds: int = 60, key_func=None):
                 client_key = key_func(request)
             else:
                 client_key = request.headers.get("X-Forwarded-For", request.remote_addr or "127.0.0.1").split(",")[0].strip()
-            
+
             endpoint_key = f"{request.path}:{client_key}"
             now = time.time()
-            window_start = now - window_seconds
 
-            with _RATE_LIMIT_LOCK:
-                timestamps = _RATE_LIMIT_STORE[endpoint_key]
-                # Filter out expired timestamps
-                timestamps = [t for t in timestamps if t > window_start]
-                if len(timestamps) >= max_requests:
-                    retry_after = int(window_seconds - (now - timestamps[0])) + 1
-                    _RATE_LIMIT_STORE[endpoint_key] = timestamps
-                    resp = jsonify({
-                        "error": "Too many requests. Please slow down and try again later.",
-                        "retry_after_seconds": max(1, retry_after)
-                    })
-                    resp.status_code = 429
-                    resp.headers["Retry-After"] = str(max(1, retry_after))
-                    return resp
+            retry_after = None
+            r = _get_redis()
+            if r is not None:
+                retry_after = _check_rate_limit_redis(r, endpoint_key, max_requests, window_seconds, now)
+            if retry_after is None:
+                retry_after = _check_rate_limit_db(endpoint_key, max_requests, window_seconds, now)
 
-                timestamps.append(now)
-                _RATE_LIMIT_STORE[endpoint_key] = timestamps
+            if retry_after is None:
+                window_start = now - window_seconds
+                with _RATE_LIMIT_LOCK:
+                    timestamps = [t for t in _RATE_LIMIT_STORE[endpoint_key] if t > window_start]
+                    if len(timestamps) >= max_requests:
+                        retry_after = max(1, int(window_seconds - (now - timestamps[0])) + 1)
+                        _RATE_LIMIT_STORE[endpoint_key] = timestamps
+                    else:
+                        timestamps.append(now)
+                        _RATE_LIMIT_STORE[endpoint_key] = timestamps
+                        retry_after = 0
+
+            if retry_after > 0:
+                resp = jsonify({
+                    "error": "Too many requests. Please slow down and try again later.",
+                    "retry_after_seconds": retry_after,
+                })
+                resp.status_code = 429
+                resp.headers["Retry-After"] = str(retry_after)
+                return resp
 
             return fn(*args, **kwargs)
 
