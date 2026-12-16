@@ -47,28 +47,122 @@ JWT_SECRET = _get_jwt_secret()
 JWT_ALGORITHM = "HS256"
 JWT_EXPIRY_SECONDS = int(os.getenv("JWT_EXPIRY_SECONDS", str(24 * 3600)))  # 24 hours
 
-# In-memory token revocation blacklist: { token: revoked_at_timestamp }
+# In-memory token revocation fallback: { token_hash: revoked_at_timestamp }
 _REVOKED_TOKENS = {}
 _REVOCATION_LOCK = threading.Lock()
+_REDIS_CLIENT = None
+_REDIS_CHECKED = False
+
+
+def _get_redis():
+    global _REDIS_CLIENT, _REDIS_CHECKED
+    if _REDIS_CHECKED:
+        return _REDIS_CLIENT
+    _REDIS_CHECKED = True
+    url = os.getenv("REDIS_URL", "").strip()
+    if not url:
+        return None
+    try:
+        import redis
+        client = redis.from_url(url, decode_responses=True, socket_connect_timeout=2)
+        client.ping()
+        _REDIS_CLIENT = client
+    except Exception:
+        _REDIS_CLIENT = None
+    return _REDIS_CLIENT
+
+
+def _token_digest(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
 
 def revoke_token(token: str) -> None:
-    """Blacklist a JWT token upon logout."""
+    """Blacklist a JWT token upon logout (Redis -> MySQL -> in-memory fallback)."""
     if not token:
         return
     token = token.replace("Bearer ", "").strip()
+    digest = _token_digest(token)
+
     with _REVOCATION_LOCK:
-        _REVOKED_TOKENS[token] = time.time()
-        # Clean up entries older than 48 hours to prevent unbounded memory growth
+        _REVOKED_TOKENS[digest] = time.time()
         now = time.time()
         expired = [t for t, ts in _REVOKED_TOKENS.items() if now - ts > 48 * 3600]
         for t in expired:
             _REVOKED_TOKENS.pop(t, None)
 
+    r = _get_redis()
+    if r is not None:
+        try:
+            r.setex(f"revoked_jwt:{digest}", JWT_EXPIRY_SECONDS, "1")
+            return
+        except Exception:
+            pass
+
+    db = None
+    try:
+        from config import get_db
+        db = get_db()
+        c = db.cursor()
+        c.execute("""
+            CREATE TABLE IF NOT EXISTS revoked_tokens (
+                token_hash VARCHAR(64) PRIMARY KEY,
+                expires_at DATETIME NOT NULL,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+        c.execute("DELETE FROM revoked_tokens WHERE expires_at < UTC_TIMESTAMP()")
+        c.execute(
+            "REPLACE INTO revoked_tokens (token_hash, expires_at) VALUES (%s, DATE_ADD(UTC_TIMESTAMP(), INTERVAL %s SECOND))",
+            (digest, JWT_EXPIRY_SECONDS),
+        )
+        db.commit()
+    except Exception:
+        pass
+    finally:
+        if db:
+            try:
+                db.close()
+            except Exception:
+                pass
+
+
 def is_token_revoked(token: str) -> bool:
-    """Check if token is blacklisted."""
+    """Check if token is blacklisted across Redis, MySQL, or local fallback."""
+    if not token:
+        return False
     token = token.replace("Bearer ", "").strip()
+    digest = _token_digest(token)
+
     with _REVOCATION_LOCK:
-        return token in _REVOKED_TOKENS
+        if digest in _REVOKED_TOKENS:
+            return True
+
+    r = _get_redis()
+    if r is not None:
+        try:
+            if r.exists(f"revoked_jwt:{digest}"):
+                return True
+        except Exception:
+            pass
+
+    db = None
+    try:
+        from config import get_db
+        db = get_db()
+        c = db.cursor()
+        c.execute(
+            "SELECT 1 FROM revoked_tokens WHERE token_hash=%s AND expires_at >= UTC_TIMESTAMP() LIMIT 1",
+            (digest,),
+        )
+        return c.fetchone() is not None
+    except Exception:
+        return False
+    finally:
+        if db:
+            try:
+                db.close()
+            except Exception:
+                pass
 
 def create_jwt_token(user_id: int, role: str, email: str = "") -> str:
     """Create a signed, cryptographically secure JWT."""
