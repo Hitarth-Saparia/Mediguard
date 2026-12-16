@@ -18,13 +18,25 @@ from flask import jsonify, request
 # ─────────────────────────────────────────────────────────────────────────────
 _DEFAULT_DEV_SECRET = None
 
+def _is_production() -> bool:
+    env = (os.getenv("FLASK_ENV") or os.getenv("ENV") or os.getenv("APP_ENV") or "").strip().lower()
+    return env == "production"
+
+
 def _get_jwt_secret() -> str:
     global _DEFAULT_DEV_SECRET
     secret = os.getenv("JWT_SECRET", "").strip()
+    if _is_production():
+        if not secret or len(secret) < 32 or secret.startswith("replace_with_"):
+            raise RuntimeError(
+                "JWT_SECRET must be set to a strong (>=32 char) random secret in production."
+            )
+        return secret
     if not secret:
-        # Generate a runtime process secret so it's never a predictable hardcoded string
+        # Generate a runtime process secret in local dev so it's never a predictable hardcoded string
         if _DEFAULT_DEV_SECRET is None:
             _DEFAULT_DEV_SECRET = secrets.token_hex(32)
+            print("[auth_utils] WARNING: JWT_SECRET not set; using ephemeral dev secret (tokens will invalidate on restart).")
         return _DEFAULT_DEV_SECRET
     return secret
 
