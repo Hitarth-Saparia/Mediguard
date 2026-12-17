@@ -1226,6 +1226,66 @@ function refreshCaptcha() {
   }
 }
 
+function openForgotPasswordModal() {
+  closeModal('loginModal');
+  const s1 = document.getElementById('forgotStep1');
+  const s2 = document.getElementById('forgotStep2');
+  const emailEl = document.getElementById('forgotEmail');
+  const loginEmail = document.getElementById('loginEmail')?.value.trim() || '';
+  if (s1) s1.style.display = 'block';
+  if (s2) s2.style.display = 'none';
+  if (emailEl && loginEmail) emailEl.value = loginEmail;
+  openModal('forgotPasswordModal');
+}
+
+async function requestPasswordReset() {
+  const email = document.getElementById('forgotEmail')?.value.trim() || '';
+  const btn = document.getElementById('forgotSendBtn');
+  if (!email || !email.includes('@')) {
+    showToast('Enter a valid email address', 'error');
+    return;
+  }
+  if (btn) { btn.disabled = true; btn.textContent = 'Sending...'; }
+  try {
+    const data = await api('POST', '/auth/forgot-password', { email });
+    showToast(data.message || 'Reset code sent', 'success');
+    const s1 = document.getElementById('forgotStep1');
+    const s2 = document.getElementById('forgotStep2');
+    if (s1) s1.style.display = 'none';
+    if (s2) s2.style.display = 'block';
+  } catch (err) {
+    showToast(err.message || 'Could not send reset code', 'error');
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = 'Send Reset Code'; }
+  }
+}
+
+async function submitPasswordReset() {
+  const email = document.getElementById('forgotEmail')?.value.trim() || '';
+  const code = document.getElementById('forgotCode')?.value.trim() || '';
+  const newPassword = document.getElementById('forgotNewPassword')?.value || '';
+  const btn = document.getElementById('forgotResetBtn');
+  if (!code || !newPassword) {
+    showToast('Enter the reset code and new password', 'error');
+    return;
+  }
+  if (btn) { btn.disabled = true; btn.textContent = 'Updating...'; }
+  try {
+    const data = await api('POST', '/auth/reset-password', {
+      email,
+      code,
+      new_password: newPassword
+    });
+    showToast(data.message || 'Password updated!', 'success');
+    closeModal('forgotPasswordModal');
+    openModal('loginModal');
+  } catch (err) {
+    showToast(err.message || 'Password reset failed', 'error');
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = 'Update Password'; }
+  }
+}
+
 async function loginUserWithCaptcha() {
   const email = document.getElementById('loginEmail').value.trim();
   const password = document.getElementById('loginPassword').value;
