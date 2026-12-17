@@ -13,10 +13,14 @@ HOW TO WIRE IN:
        OTP_EXPIRE_MINUTES=10
 """
 
-import random, string, datetime, hashlib, os, json, secrets, requests
+import random, string, datetime, hashlib, os, json, secrets, smtplib, requests
+from email.message import EmailMessage
 from flask import request, jsonify
 from config import get_db
-from auth_utils import create_jwt_token, rate_limit, _get_redis
+from auth_utils import (
+    create_jwt_token, rate_limit, _get_redis,
+    hash_password, validate_password_strength, get_current_user
+)
 
 # Fallback in-memory OTP store if both Redis and MySQL are unavailable
 _otp_store: dict = {}
@@ -94,6 +98,10 @@ def _ensure_auth_tables():
                 created_at DATETIME DEFAULT CURRENT_TIMESTAMP
             )
         """)
+        try:
+            c.execute("ALTER TABLE users ADD COLUMN email_verified TINYINT(1) DEFAULT 0")
+        except Exception:
+            pass
         db.commit()
     finally:
         db.close()
@@ -380,3 +388,107 @@ def register_auth_routes(app):
             })
         except Exception:
             return jsonify({"error": "Failed to log in with Google"}), 500
+
+    def _send_email(to_email: str, subject: str, body_text: str) -> bool:
+        smtp_host = os.getenv("SMTP_HOST", "").strip()
+        if not smtp_host:
+            return False
+        smtp_port = int(os.getenv("SMTP_PORT", "587"))
+        smtp_user = os.getenv("SMTP_USER", "").strip()
+        smtp_pass = os.getenv("SMTP_PASSWORD", "").strip()
+        smtp_from = os.getenv("SMTP_FROM", smtp_user or "no-reply@mediguard.local")
+        try:
+            msg = EmailMessage()
+            msg["Subject"] = subject
+            msg["From"] = smtp_from
+            msg["To"] = to_email
+            msg.set_content(body_text)
+            with smtplib.SMTP(smtp_host, smtp_port, timeout=10) as server:
+                server.starttls()
+                if smtp_user and smtp_pass:
+                    server.login(smtp_user, smtp_pass)
+                server.send_message(msg)
+            return True
+        except Exception:
+            return False
+
+    # ── 4. Forgot Password / Reset Password ───────────────────────
+    @app.route("/api/auth/forgot-password", methods=["POST"])
+    @rate_limit(max_requests=3, window_seconds=60)
+    def forgot_password():
+        body = request.json or {}
+        email = (body.get("email") or "").strip().lower()
+        if not email or "@" not in email:
+            return jsonify({"error": "Enter a valid email address"}), 400
+
+        code = _gen_otp(6)
+        expires = datetime.datetime.utcnow() + datetime.timedelta(minutes=15)
+        user_exists = False
+        db = None
+        try:
+            db = get_db()
+            c = db.cursor(dictionary=True)
+            c.execute("SELECT id FROM users WHERE LOWER(email)=%s LIMIT 1", (email,))
+            user_exists = c.fetchone() is not None
+        except Exception:
+            pass
+        finally:
+            if db:
+                try:
+                    db.close()
+                except Exception:
+                    pass
+
+        if user_exists:
+            _save_otp(f"reset:{email}", code, expires)
+            sent = _send_email(
+                email,
+                "MediGuard Password Reset Code",
+                f"Your MediGuard password reset code is: {code}\n\nThis code expires in 15 minutes.",
+            )
+            if not sent and os.getenv("FLASK_ENV", "").lower() != "production":
+                print(f"[auth_routes] DEV password reset code for {email}: {code}")
+
+        return jsonify({
+            "message": "If an account exists for that email, a 6-digit password reset code has been sent."
+        }), 200
+
+    @app.route("/api/auth/reset-password", methods=["POST"])
+    @rate_limit(max_requests=5, window_seconds=60)
+    def reset_password():
+        body = request.json or {}
+        email = (body.get("email") or "").strip().lower()
+        code = (body.get("code") or "").strip()
+        new_password = body.get("new_password") or ""
+
+        if not email or not code or not new_password:
+            return jsonify({"error": "Email, reset code, and new password are required"}), 400
+
+        strong, err_msg = validate_password_strength(new_password)
+        if not strong:
+            return jsonify({"error": err_msg}), 400
+
+        ok, otp_err, status_code = _verify_and_consume_otp(f"reset:{email}", code)
+        if not ok:
+            return jsonify({"error": otp_err}), status_code
+
+        db = None
+        try:
+            db = get_db()
+            c = db.cursor()
+            c.execute(
+                "UPDATE users SET password=%s WHERE LOWER(email)=%s",
+                (hash_password(new_password), email),
+            )
+            db.commit()
+            if c.rowcount == 0:
+                return jsonify({"error": "Account not found"}), 404
+            return jsonify({"message": "Password reset successfully. You can now log in."}), 200
+        except Exception:
+            return jsonify({"error": "Failed to reset password"}), 500
+        finally:
+            if db:
+                try:
+                    db.close()
+                except Exception:
+                    pass
