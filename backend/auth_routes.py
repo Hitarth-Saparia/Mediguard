@@ -492,3 +492,57 @@ def register_auth_routes(app):
                     db.close()
                 except Exception:
                     pass
+
+    # ── 5. Email Verification ─────────────────────────────────────
+    @app.route("/api/auth/send-verification", methods=["POST"])
+    @rate_limit(max_requests=3, window_seconds=60)
+    def send_email_verification():
+        body = request.json or {}
+        current = get_current_user(request)
+        email = (body.get("email") or (current.get("email") if current else "") or "").strip().lower()
+        if not email or "@" not in email:
+            return jsonify({"error": "Valid email address is required"}), 400
+
+        code = _gen_otp(6)
+        expires = datetime.datetime.utcnow() + datetime.timedelta(minutes=30)
+        _save_otp(f"verify:{email}", code, expires)
+        sent = _send_email(
+            email,
+            "Verify your MediGuard Email",
+            f"Your MediGuard email verification code is: {code}\n\nThis code expires in 30 minutes.",
+        )
+        if not sent and os.getenv("FLASK_ENV", "").lower() != "production":
+            print(f"[auth_routes] DEV email verification code for {email}: {code}")
+
+        return jsonify({"message": f"Verification code sent to {email}."}), 200
+
+    @app.route("/api/auth/verify-email", methods=["POST"])
+    @rate_limit(max_requests=5, window_seconds=60)
+    def verify_email():
+        body = request.json or {}
+        current = get_current_user(request)
+        email = (body.get("email") or (current.get("email") if current else "") or "").strip().lower()
+        code = (body.get("code") or "").strip()
+
+        if not email or not code:
+            return jsonify({"error": "Email and verification code are required"}), 400
+
+        ok, otp_err, status_code = _verify_and_consume_otp(f"verify:{email}", code)
+        if not ok:
+            return jsonify({"error": otp_err}), status_code
+
+        db = None
+        try:
+            db = get_db()
+            c = db.cursor()
+            c.execute("UPDATE users SET email_verified=1 WHERE LOWER(email)=%s", (email,))
+            db.commit()
+            return jsonify({"message": "Email verified successfully", "email_verified": True}), 200
+        except Exception:
+            return jsonify({"error": "Failed to verify email"}), 500
+        finally:
+            if db:
+                try:
+                    db.close()
+                except Exception:
+                    pass
