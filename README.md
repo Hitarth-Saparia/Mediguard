@@ -1,4 +1,4 @@
-# MediGuard AI — SDG 3 Healthcare & Medication Safety Platform
+# MediGuard AI — Healthcare & Medication Safety Platform
 
 **MediGuard AI** is a full-stack healthcare management and medication safety platform built for **UN Sustainable Development Goal 3 (SDG 3: Good Health and Well-being)**. It brings AI-assisted drug interaction checking, Zoom teleconsultation (with automatic Demo Mode fallback), digital health records, pharmacy inventory tracking with low-stock alerts, and role-based clinical workflows into one accessible web application.
 
