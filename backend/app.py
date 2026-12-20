@@ -727,7 +727,6 @@ def register():
 
     try:
         db = get_db()
-        ensure_tables(db)
         cursor = db.cursor()
         cursor.execute(
             "INSERT INTO users (name,email,password,role) VALUES (%s,%s,%s,%s)",
@@ -774,7 +773,6 @@ def login():
 
     try:
         db = get_db()
-        ensure_tables(db)
         cursor = db.cursor(dictionary=True)
         cursor.execute(
             "SELECT id, name, email, password, role FROM users WHERE email=%s", (email,)
@@ -896,7 +894,6 @@ def update_profile():
 def get_settings():
     try:
         db = get_db()
-        ensure_tables(db)
         cursor = db.cursor(dictionary=True)
         cursor.execute("SELECT `key`, value FROM system_settings")
         rows = cursor.fetchall()
@@ -925,7 +922,6 @@ def save_setting():
         return jsonify({"error": "Key required"}), 400
     try:
         db = get_db()
-        ensure_tables(db)
         cursor = db.cursor()
         cursor.execute(
             "INSERT INTO system_settings (`key`, value) VALUES (%s,%s) "
@@ -947,7 +943,6 @@ def save_settings_bulk():
         return jsonify({"error": "Settings object required"}), 400
     try:
         db = get_db()
-        ensure_tables(db)
         cursor = db.cursor()
         for k, v in settings.items():
             cursor.execute(
@@ -971,7 +966,6 @@ def save_settings_bulk():
 def get_audit_log():
     try:
         db = get_db()
-        ensure_tables(db)
         cursor = db.cursor(dictionary=True)
         cursor.execute("""
             SELECT al.*, u.name as user_name
@@ -993,7 +987,6 @@ def get_audit_log():
 def stats():
     try:
         db = get_db()
-        ensure_tables(db)
         cursor = db.cursor()
 
         cursor.execute("SELECT COUNT(*) FROM patients")
@@ -1053,7 +1046,6 @@ def stats():
 def analytics():
     try:
         db = get_db()
-        ensure_tables(db)
         cursor = db.cursor(dictionary=True)
 
         cursor.execute("""
@@ -1516,7 +1508,6 @@ th{{background:#1d4ed8;color:white;padding:8px;text-align:left;font-size:11px;}}
 def portal_patient(query):
     try:
         db = get_db()
-        ensure_tables(db)
         cursor = db.cursor(dictionary=True)
         if query.isdigit():
             cursor.execute("SELECT * FROM patients WHERE id=%s", (query,))
@@ -1819,7 +1810,6 @@ def add_prescription():
 
     try:
         db = get_db()
-        ensure_tables(db)
         cursor = db.cursor(dictionary=True)
 
         # 1. Check setting — block critical if admin enabled
@@ -2528,7 +2518,6 @@ def get_alerts():
     """
     try:
         db = get_db()
-        ensure_tables(db)
         cursor = db.cursor(dictionary=True)
 
         cursor.execute("""
@@ -2565,7 +2554,6 @@ def get_alerts():
 def resolve_alert(aid):
     try:
         db = get_db()
-        ensure_tables(db)
         cursor = db.cursor()
         cursor.execute(
             "UPDATE safety_alerts_log SET resolved=1 WHERE id=%s", (aid,)
@@ -2582,7 +2570,6 @@ def resolve_alert(aid):
 def get_system_notifications():
     try:
         db = get_db()
-        ensure_tables(db)
         cursor = db.cursor(dictionary=True)
         notifications = []
 
@@ -2637,7 +2624,6 @@ def safety_alerts():
     """
     try:
         db = get_db()
-        ensure_tables(db)
         cursor = db.cursor(dictionary=True)
         cursor.execute("""
             SELECT sal.id, sal.drug_a, sal.drug_b, sal.effect, sal.severity,
@@ -2663,7 +2649,6 @@ def get_appointments():
     db = None
     try:
         db = get_db()
-        ensure_tables(db)
         cursor = db.cursor(dictionary=True)
         sql = """
             SELECT
@@ -2724,7 +2709,6 @@ def book_appointment():
     db = None
     try:
         db = get_db()
-        ensure_tables(db)
         cursor = db.cursor()
         cursor.execute(
             """
@@ -2916,7 +2900,6 @@ def get_chat_messages(aid):
     db = None
     try:
         db = get_db()
-        ensure_tables(db)
         cursor = db.cursor(dictionary=True)
         # Verify appointment exists and user has access
         cursor.execute("SELECT * FROM appointments WHERE id=%s", (aid,))
@@ -2956,7 +2939,6 @@ def post_chat_message(aid):
     db = None
     try:
         db = get_db()
-        ensure_tables(db)
         cursor = db.cursor(dictionary=True)
         cursor.execute("SELECT * FROM appointments WHERE id=%s", (aid,))
         apt = cursor.fetchone()
@@ -2997,7 +2979,6 @@ def get_notifications_for_user():
     db = None
     try:
         db = get_db()
-        ensure_tables(db)
         cursor = db.cursor(dictionary=True)
         cursor.execute(
             """
@@ -3047,7 +3028,6 @@ def send_notifications_to_roles(roles, title, message, data=None, type_="appoint
     db = None
     try:
         db = get_db()
-        ensure_tables(db)
         cursor = db.cursor(dictionary=True)
         placeholders = ",".join(["%s"] * len(roles))
         cursor.execute(
@@ -3100,7 +3080,6 @@ def contact():
     data = request.json
     try:
         db = get_db()
-        ensure_tables(db)
         cursor = db.cursor()
         cursor.execute(
             "INSERT INTO contact_messages (name,email,subject,message) "
@@ -3149,7 +3128,6 @@ def delete_user(uid):
 def admin_stats():
     try:
         db = get_db()
-        ensure_tables(db)
         cursor = db.cursor(dictionary=True)
 
         cursor.execute("SELECT role, COUNT(*) as count FROM users GROUP BY role")
@@ -3201,7 +3179,6 @@ def admin_stats():
 def dashboard_summary():
     try:
         db = get_db()
-        ensure_tables(db)
         cursor = db.cursor(dictionary=True)
 
         cursor.execute(
@@ -3360,7 +3337,6 @@ def trigger_emergency_case():
     db = None
     try:
         db = get_db()
-        ensure_tables(db)
         cursor = db.cursor()
         cursor.execute(
             """
@@ -3523,7 +3499,6 @@ def select_hospital_for_case():
     db = None
     try:
         db = get_db()
-        ensure_tables(db)
         cursor = db.cursor(dictionary=True)
 
         cursor.execute("SELECT * FROM emergency_cases WHERE case_id=%s LIMIT 1", (case_id,))
@@ -3748,7 +3723,6 @@ def notify_hospital_pre_treatment():
     db = None
     try:
         db = get_db()
-        ensure_tables(db)
         cursor = db.cursor(dictionary=True)
 
         cursor.execute("SELECT * FROM emergency_cases WHERE case_id=%s LIMIT 1", (case_id,))
@@ -3856,7 +3830,6 @@ def get_emergency_case_status(case_id):
     db = None
     try:
         db = get_db()
-        ensure_tables(db)
         cursor = db.cursor(dictionary=True)
         cursor.execute("SELECT * FROM emergency_cases WHERE case_id=%s LIMIT 1", (case_id,))
         row = cursor.fetchone()
@@ -3931,7 +3904,6 @@ def update_emergency_payment():
     db = None
     try:
         db = get_db()
-        ensure_tables(db)
         cursor = db.cursor(dictionary=True)
         cursor.execute("SELECT * FROM emergency_cases WHERE case_id=%s LIMIT 1", (case_id,))
         case_row = cursor.fetchone()
@@ -4005,7 +3977,6 @@ def list_hospital_alerts():
     db = None
     try:
         db = get_db()
-        ensure_tables(db)
         cursor = db.cursor(dictionary=True)
 
         sql = """
@@ -4096,7 +4067,6 @@ def assign_ambulance():
     db = None
     try:
         db = get_db()
-        ensure_tables(db)
         cursor = db.cursor(dictionary=True)
 
         # Auto-complete stale emergency cases stuck in transit for > 6 hours
@@ -4248,7 +4218,6 @@ def track_ambulance(case_id):
     db = None
     try:
         db = get_db()
-        ensure_tables(db)
         cursor = db.cursor(dictionary=True)
 
         cursor.execute("SELECT * FROM emergency_cases WHERE case_id=%s LIMIT 1", (case_id,))
