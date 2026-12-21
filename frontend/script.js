@@ -14,8 +14,14 @@ if (typeof window !== 'undefined') {
   window.esc = escapeHtml;
 }
 
-/* ─── CONFIG — FIXED: always points to Flask backend ─── */
-const BASE_URL = 'http://localhost:5001/api';
+/* ─── CONFIG — Environment-aware Flask API base URL ─── */
+const API_ORIGIN = (typeof window !== 'undefined' && window.MEDIGUARD_API_BASE)
+  ? String(window.MEDIGUARD_API_BASE).replace(/\/$/, '')
+  : (typeof window !== 'undefined' && (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1' || window.location.protocol === 'file:'))
+    ? 'http://127.0.0.1:5001'
+    : (typeof window !== 'undefined' ? window.location.origin : 'http://127.0.0.1:5001');
+const BASE_URL = API_ORIGIN + '/api';
+const API = API_ORIGIN;
 
 // Simple API helper that adds Authorization header when available
 async function apiFetch(path, opts){
