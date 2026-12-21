@@ -14,7 +14,11 @@ function escapeHtml(str) {
     .replace(/'/g, '&#39;');
 }
 const esc = (typeof window !== 'undefined' && window.esc) ? window.esc : escapeHtml;
-const API = "http://127.0.0.1:5001";
+const API = (typeof window !== 'undefined' && window.MEDIGUARD_API_BASE)
+  ? String(window.MEDIGUARD_API_BASE).replace(/\/$/, '')
+  : (typeof window !== 'undefined' && (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1' || window.location.protocol === 'file:'))
+    ? 'http://127.0.0.1:5001'
+    : (typeof window !== 'undefined' ? window.location.origin : 'http://127.0.0.1:5001');
 
 /* ══════════════════════════════════════════════════════════════════════
    TELECONSULTATION
