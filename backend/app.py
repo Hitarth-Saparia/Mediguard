@@ -13,6 +13,11 @@ import csv
 import math
 import logging
 import os
+
+logging.basicConfig(
+    level=os.getenv("LOG_LEVEL", "INFO").upper(),
+    format="%(asctime)s %(levelname)s [%(name)s] %(message)s",
+)
 from io import StringIO
 
 # Import the external feature modules
@@ -4308,4 +4313,7 @@ def track_ambulance(case_id):
 
 
 if __name__ == "__main__":
-    app.run(debug=True, port=5001)
+    _is_prod = os.getenv("FLASK_ENV", "").strip().lower() == "production"
+    _debug = (not _is_prod) and os.getenv("FLASK_DEBUG", "true").strip().lower() in ("1", "true", "yes")
+    _port = int(os.getenv("PORT", "5001"))
+    app.run(host="0.0.0.0" if _is_prod else "127.0.0.1", debug=_debug, port=_port)
