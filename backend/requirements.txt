@@ -8,3 +8,4 @@ requests
 pypdf
 bcrypt
 pyjwt
+gunicorn
