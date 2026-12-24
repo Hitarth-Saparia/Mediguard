@@ -29,6 +29,7 @@ from pharmacy_routes import register_pharmacy_routes
 from ai_safety_guard import register_ai_safety_guard_routes
 from verification_routes import register_verification_routes
 from payment_routes import register_payment_routes
+from notification_routes import register_notification_routes
 
 app = Flask(__name__)
 
@@ -110,6 +111,7 @@ register_auth_routes(app)
 register_doctor_portal(app)
 register_verification_routes(app)
 register_payment_routes(app)
+register_notification_routes(app)
 
 
 
