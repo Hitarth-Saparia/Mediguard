@@ -6,7 +6,7 @@
 
 ---
 
-## SDG 3 Alignment (Good Health and Well-being)
+## SDG 3 Alignment
 
 - **Target 3.8 (Universal Health Coverage & Access to Safe Medicines):** Enables rural and urban patients to consult doctors remotely via teleconsultation and locate nearby pharmacies with live medicine availability.
 - **Target 3.d (Health Risk Reduction & Early Warning):** Prevents adverse drug events (ADEs) through automated drug-drug interaction screening, duplicate therapy detection, and prescription safety alerts.
