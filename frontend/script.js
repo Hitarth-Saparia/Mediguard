@@ -988,8 +988,10 @@ async function registerUser() {
   const email    = document.getElementById('regEmail').value.trim();
   const role     = document.getElementById('regRole').value;
   const password = document.getElementById('regPassword').value;
+  const consent  = document.getElementById('regConsent');
   if (!name || !email || !password) { showToast('Please fill all fields', 'error'); return; }
   if (password.length < 6) { showToast('Password must be at least 6 characters', 'error'); return; }
+  if (consent && !consent.checked) { showToast('Please agree to the Terms of Service and Privacy Policy', 'error'); return; }
   try {
     const data = await api('POST', '/auth/register', { name, email, role, password });
     authToken = data.token; currentUser = data.user;
