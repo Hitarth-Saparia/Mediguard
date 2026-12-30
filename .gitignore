@@ -49,6 +49,9 @@ Thumbs.db
 *.sublime-workspace
 
 # Backups & Temporary files
+backups/
+*.sql.gz
+*.sql.gz.gpg
 *.bak
 *.swp
 *.swo
